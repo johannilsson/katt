@@ -57,22 +57,45 @@ fn render_node<'a>(
             let width = (config.width as usize).saturating_sub(indent);
             let pad = " ".repeat(indent);
 
+            let (style, prefix) = match level {
+                1 => ("\x1b[1;34m", "  "),
+                2 => ("\x1b[1;36m", ""),
+                3 => ("\x1b[1;33m", "### "),
+                4 => ("\x1b[1m", "#### "),
+                _ => ("\x1b[1m", ""),
+            };
+            // Wrap long headings like paragraphs; continuation lines line up with the
+            // text after the prefix. Each line is styled on its own so the style
+            // survives line-based consumers such as the pager.
+            let wrapped = word_wrap(&text, width.saturating_sub(prefix.len()), 0);
+            let mut lines: Vec<&str> = wrapped.lines().collect();
+            if lines.is_empty() {
+                lines.push("");
+            }
+            let text_width = lines.iter().map(|l| display_width(l)).max().unwrap_or(0);
+            let cont = " ".repeat(prefix.len());
+
+            output.push('\n');
+            if level == 1 {
+                let rule = "═".repeat(width.min(text_width + 4));
+                output.push_str(&format!("{pad}{style}{rule}\x1b[0m\n"));
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let lead = if i == 0 { prefix } else { &cont };
+                output.push_str(&format!("{pad}{style}{lead}{line}\x1b[0m\n"));
+            }
             match level {
                 1 => {
-                    let line = "═".repeat(width.min(display_width(&text) + 4));
-                    output.push_str(&format!("\n{pad}\x1b[1;34m{line}\x1b[0m\n"));
-                    output.push_str(&format!("{pad}\x1b[1;34m  {text}\x1b[0m\n"));
-                    output.push_str(&format!("{pad}\x1b[1;34m{line}\x1b[0m\n\n"));
+                    let rule = "═".repeat(width.min(text_width + 4));
+                    output.push_str(&format!("{pad}{style}{rule}\x1b[0m\n"));
                 }
                 2 => {
-                    let line = "─".repeat(width.min(display_width(&text) + 2));
-                    output.push_str(&format!("\n{pad}\x1b[1;36m{text}\x1b[0m\n"));
-                    output.push_str(&format!("{pad}\x1b[36m{line}\x1b[0m\n\n"));
+                    let rule = "─".repeat(width.min(text_width + 2));
+                    output.push_str(&format!("{pad}\x1b[36m{rule}\x1b[0m\n"));
                 }
-                3 => output.push_str(&format!("\n{pad}\x1b[1;33m### {text}\x1b[0m\n\n")),
-                4 => output.push_str(&format!("\n{pad}\x1b[1m#### {text}\x1b[0m\n\n")),
-                _ => output.push_str(&format!("\n{pad}\x1b[1m{text}\x1b[0m\n\n")),
+                _ => {}
             }
+            output.push('\n');
         }
 
         NodeValue::Paragraph => {
@@ -1560,6 +1583,74 @@ mod tests {
         for line in out.lines().filter(|l| l.contains('═') || l.contains('─')) {
             assert!(visible_len(line) <= 30, "underline too wide: {line:?}");
         }
+    }
+
+    #[test]
+    fn long_headings_wrap_within_width() {
+        let title = "Alpha beta gamma delta epsilon zeta eta theta iota kappa";
+        for level in 1..=6 {
+            for (md, width) in [
+                (format!("{} {title}\n", "#".repeat(level)), 30),
+                (format!("- item\n\n  {} {title}\n", "#".repeat(level)), 30),
+            ] {
+                let out = render_document(&md, None, &test_config(width)).unwrap();
+                for line in out.lines() {
+                    assert!(visible_len(line) <= width as usize, "h{level} line too wide: {line:?}");
+                }
+                let plain = strip_ansi(&out);
+                for word in title.split(' ') {
+                    assert!(plain.contains(word), "h{level} missing {word}: {plain}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_heading_continuation_aligns_with_text() {
+        let out = render_document(
+            "### Alpha beta gamma delta epsilon zeta eta theta\n",
+            None,
+            &test_config(30),
+        )
+        .unwrap();
+        let lines: Vec<String> = strip_ansi(&out)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        assert!(lines.len() >= 2, "{lines:?}");
+        assert!(lines[0].starts_with("### Alpha"), "{lines:?}");
+        for line in &lines[1..] {
+            assert!(line.starts_with("    ") && !line.starts_with("     "), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn h1_rule_matches_longest_wrapped_line() {
+        // Wraps to "Alpha beta gamma delta" (22 columns) + "epsilon zeta".
+        let out = render_document("# Alpha beta gamma delta epsilon zeta\n", None, &test_config(30)).unwrap();
+        let plain = strip_ansi(&out);
+        assert!(plain.contains("  Alpha beta gamma delta\n  epsilon zeta\n"), "{plain}");
+        let rule = plain.lines().find(|l| l.contains('═')).expect("rule");
+        assert_eq!(visible_len(rule), 22 + 4, "{plain}");
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     #[test]
