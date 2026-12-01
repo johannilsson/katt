@@ -431,8 +431,9 @@ fn render_list_item<'a>(
 }
 
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
-    // The trailing newline would otherwise render as an extra empty row.
-    let highlighted = highlight_code(code.trim_end_matches('\n'), lang, &config.theme);
+    // The trailing newline would otherwise render as an extra empty row, and a
+    // trailing CR (from CRLF files) would be printed before the closing reset.
+    let highlighted = highlight_code(code.trim_end_matches(['\n', '\r']), lang, &config.theme);
     let width = (config.width as usize).saturating_sub(indent);
     let inner = width.min(60);
     let line = "─".repeat(inner);
@@ -995,6 +996,16 @@ mod tests {
     #[test]
     fn code_block_has_no_trailing_empty_row() {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
+        let rows = result.lines().filter(|l| l.contains('│')).count();
+        assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn crlf_fenced_code_block_has_no_stray_carriage_return() {
+        // A CR left before the closing reset moves the cursor back to column 0.
+        let md = "```\r\none\r\ntwo\r\n```\r\n";
+        let result = render_document(md, None, &test_config(80)).unwrap();
+        assert!(!result.contains('\r'), "got: {result:?}");
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
     }
