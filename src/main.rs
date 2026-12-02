@@ -44,7 +44,7 @@ struct Cli {
     mermaid_binary: String,
 
     /// Syntax highlighting theme
-    #[arg(long, default_value = "base16-ocean.dark")]
+    #[arg(long, default_value = "base16-ocean.dark", value_parser = render::parse_theme)]
     theme: String,
 
     /// Image rendering protocol override
@@ -220,5 +220,16 @@ mod tests {
         assert!(Cli::try_parse_from(["mdcat", "--width", "abc"]).is_err());
         let cli = Cli::try_parse_from(["mdcat", "--width", "40"]).unwrap();
         assert_eq!(cli.width, Some(40));
+    }
+
+    #[test]
+    fn theme_flag_defaults_and_validates() {
+        let cli = Cli::try_parse_from(["mdcat"]).unwrap();
+        assert_eq!(cli.theme, "base16-ocean.dark");
+        let cli = Cli::try_parse_from(["mdcat", "--theme", "Solarized (dark)"]).unwrap();
+        assert_eq!(cli.theme, "Solarized (dark)");
+        let err = Cli::try_parse_from(["mdcat", "--theme", "solarized"]).err().unwrap();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        assert!(err.to_string().contains("available themes"));
     }
 }
