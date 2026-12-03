@@ -240,11 +240,7 @@ fn render_node<'a>(
             drop(data);
             let width = config.width as usize;
 
-            // comrak includes the --- delimiters in the content; strip them
-            let body: Vec<&str> = content
-                .lines()
-                .filter(|l| l.trim() != "---")
-                .collect();
+            let body = front_matter_body(&content);
 
             let sep = "─".repeat(width.min(40));
             output.push_str(&format!("\x1b[2m{sep}\x1b[0m\n"));
@@ -373,6 +369,31 @@ fn render_inline<'a>(
     }
 
     Ok(())
+}
+
+/// The lines of a front matter block, without its `---` delimiters.
+///
+/// comrak includes both delimiters and the blank line(s) separating the block
+/// from the document in the content. Drop those, along with blank lines at the
+/// edges, so no empty line is shown inside the dimmed rules.
+fn front_matter_body(content: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = content.lines().collect();
+    if lines.first().is_some_and(|l| l.trim() == "---") {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.last().is_some_and(|l| l.trim() == "---") {
+        lines.pop();
+    }
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    while lines.first().is_some_and(|l| l.trim().is_empty()) {
+        lines.remove(0);
+    }
+    lines
 }
 
 /// Render an inline span's children between `on` and `off` SGR codes.
@@ -1114,6 +1135,39 @@ mod tests {
                 "line exceeds width: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn frontmatter_has_no_blank_line_before_closing_rule() {
+        let md = "---\ntitle: x\n---\n\n# Hi\n";
+        let result = render_document(md, None, &test_config(40)).unwrap();
+        let lines: Vec<&str> = result.lines().collect();
+        let rules: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains('─'))
+            .map(|(i, _)| i)
+            .take(2)
+            .collect();
+        assert_eq!(rules.len(), 2, "got: {result:?}");
+        let inside: Vec<&str> = lines[rules[0] + 1..rules[1]].to_vec();
+        assert_eq!(inside, ["\x1b[2mtitle: x\x1b[0m"], "got: {result:?}");
+    }
+
+    #[test]
+    fn front_matter_body_strips_delimiters_and_edge_blank_lines() {
+        assert_eq!(front_matter_body("---\ntitle: x\n---\n\n"), ["title: x"]);
+        assert_eq!(front_matter_body("---\n\na: 1\n\nb: 2\n\n---\n"), ["a: 1", "", "b: 2"]);
+        assert!(front_matter_body("---\n---\n\n").is_empty());
+    }
+
+    #[test]
+    fn front_matter_body_keeps_indented_dashes_inside_values() {
+        // Only the delimiters are removed, not YAML content that looks like one.
+        assert_eq!(
+            front_matter_body("---\ntext: |\n  ---\n  more\n---\n"),
+            ["text: |", "  ---", "  more"]
+        );
     }
 
     #[test]
