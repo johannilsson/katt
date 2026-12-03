@@ -22,7 +22,7 @@ mdcat --pager long-doc.md
 - **Inline images** (PNG, JPEG, GIF, WebP and SVG) using the best protocol
   your terminal supports
 - **Mermaid diagrams** rendered as images, not ASCII art
-- **Built-in pagers** that keep images intact while you scroll
+- **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
 ![mdcat rendering a Mermaid flowchart inline in the terminal](docs/screenshots/mermaid.png)
@@ -87,6 +87,10 @@ half pages, `PgDn`/`PgUp`, `g`/`G` for top and bottom, and `q` to quit.
 In other terminals, mdcat uses the [minus](https://github.com/arijit79/minus)
 pager, which supports `/` search. Graphics escape sequences don't survive
 that pager, so images and diagrams fall back to their alt text or source.
+
+Either pager follows the files you are reading: when one changes on disk, mdcat
+re-renders and keeps your scroll position. Input piped through stdin isn't
+watched.
 
 ## Options
 
