@@ -135,7 +135,7 @@ fn render_node<'a>(
         }
 
         NodeValue::CodeBlock(cb) => {
-            let lang = cb.info.split_whitespace().next().unwrap_or("").to_string();
+            let lang = code_block_lang(&cb.info).to_string();
             let code = cb.literal.clone();
             drop(data);
 
@@ -452,6 +452,18 @@ fn render_list_item<'a>(
     }
 
     Ok(())
+}
+
+/// The language named by a fenced code block's info string.
+///
+/// The language is the first word, but attributes may follow it after a comma
+/// with no space (rustdoc's `rust,ignore`, `rust,no_run`); those would
+/// otherwise make the language unrecognised and the block unhighlighted.
+fn code_block_lang(info: &str) -> &str {
+    info.trim_start()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .unwrap_or("")
 }
 
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
@@ -1035,6 +1047,26 @@ mod tests {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_info_with_comma_attributes_is_highlighted() {
+        // rustdoc-style info strings (`rust,ignore`) name the language before the comma.
+        let plain = render_document("```rust\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
+        let attrs = render_document("```rust,ignore\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
+        assert_eq!(attrs, plain, "got: {attrs:?}");
+        assert!(!attrs.contains("rust,ignore"), "got: {attrs:?}");
+    }
+
+    #[test]
+    fn code_block_lang_helper() {
+        assert_eq!(code_block_lang("rust"), "rust");
+        assert_eq!(code_block_lang("rust,ignore"), "rust");
+        assert_eq!(code_block_lang("rust, no_run"), "rust");
+        assert_eq!(code_block_lang("python title=\"x.py\""), "python");
+        assert_eq!(code_block_lang("  sh  "), "sh");
+        assert_eq!(code_block_lang(""), "");
+        assert_eq!(code_block_lang(",ignore"), "");
     }
 
     #[test]
