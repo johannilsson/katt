@@ -190,12 +190,16 @@ pub(crate) fn render_frame(
             EntryKind::Text(line) => {
                 let highlighted = !query_lower.is_empty()
                     && strip_ansi(line).to_lowercase().contains(&query_lower);
+                // Clear the row before writing, not after: with autowrap off,
+                // a full-width line leaves the cursor on the last column, and
+                // erasing from there would wipe out its last character.
+                out.push_str("\x1b[2K");
                 if highlighted {
                     out.push_str(&highlight_line(line));
                 } else {
                     out.push_str(line);
                 }
-                out.push_str("\x1b[K\r\n");
+                out.push_str("\r\n");
                 rows_rendered += 1;
             }
             EntryKind::ImageRow {
@@ -425,6 +429,18 @@ mod tests {
         let doc = make_doc(vec![DocItem::Image(img)]);
         let entries = layout(&doc, 9, 18);
         assert_eq!(entries.len(), 50);
+    }
+
+    #[test]
+    fn render_frame_clears_text_rows_before_writing_them() {
+        // A full-width line must not be followed by an erase: the cursor is
+        // still on its last column, so the erase would delete that character.
+        let doc = make_doc(vec![DocItem::Text("abc\ndef".to_string())]);
+        let entries = layout(&doc, 10, 20);
+        let mut transmitted = HashSet::new();
+        let frame = render_frame(&doc, &entries, 0, 5, 10, 20, &mut transmitted, "", "");
+        assert!(frame.contains("\x1b[2Kabc\r\n\x1b[2Kdef\r\n"));
+        assert!(!frame.contains("abc\x1b[K"));
     }
 
     #[test]
