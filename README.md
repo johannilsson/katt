@@ -1,7 +1,7 @@
 # mdcat
 
 `cat` for Markdown. Render formatted Markdown in the terminal, with syntax
-highlighting, tables, inline images, and real Mermaid diagrams.
+highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 
 ![mdcat rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](docs/screenshots/formatting.png)
 
@@ -22,6 +22,7 @@ mdcat --pager long-doc.md
 - **Inline images** (PNG, JPEG, GIF, WebP and SVG) using the best protocol
   your terminal supports
 - **Mermaid diagrams** rendered as images, not ASCII art
+- **PlantUML diagrams** (` ```plantuml ` / ` ```puml ` fences) rendered as images too
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
@@ -54,6 +55,43 @@ npm install -g @mermaid-js/mermaid-cli
 If `mmdc` isn't on your `PATH`, diagrams are shown as code blocks with an
 install hint. Use `--mermaid-binary` or `MMDC_PATH` to point at a binary
 somewhere else.
+
+### PlantUML diagrams (optional)
+
+PlantUML support uses the [`plantuml`](https://plantuml.com/download) command
+(it needs Java, and Graphviz for most diagram types other than sequence diagrams):
+
+```bash
+brew install plantuml        # macOS
+sudo apt install plantuml    # Debian/Ubuntu
+```
+
+Fence the diagram with `plantuml` or `puml`. The `@startuml`/`@enduml` lines
+are optional; they're added if missing. If `plantuml` isn't on your `PATH`,
+diagrams are shown as code blocks with an install hint. Use
+`--plantuml-binary` or `PLANTUML_PATH` to point at a binary somewhere else.
+
+All PlantUML diagrams in a document are rendered with a single `plantuml`
+run, and rendered diagrams are cached, so resizing the pager or editing the
+file only renders new or changed diagrams.
+
+#### Using a PlantUML server
+
+Each `plantuml` run starts a JVM (about a second). If you render PlantUML
+often, keep a server running and point mdcat at it:
+
+```bash
+plantuml -picoweb:8080 &                                    # built-in server
+docker run -d -p 8080:8080 plantuml/plantuml-server:jetty   # or the official image
+
+mdcat --plantuml-server http://localhost:8080 doc.md        # or set PLANTUML_SERVER
+```
+
+If the server can't be reached, mdcat falls back to the local `plantuml`.
+mdcat only contacts a server you configure. A public server such as
+`https://www.plantuml.com/plantuml` works too, but it receives your diagrams'
+contents. Server support is a default Cargo feature (`plantuml-server`);
+build with `--no-default-features` to leave it, and its HTTP client, out.
 
 ## Terminal support
 
@@ -106,6 +144,9 @@ Pass `--width` to keep a fixed width instead.
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |
 | `--mermaid-binary <PATH>`   | Path to `mmdc` (`MMDC_PATH`)                                  |
+| `--no-plantuml`             | Show PlantUML blocks as code                                  |
+| `--plantuml-binary <PATH>`  | Path to `plantuml` (`PLANTUML_PATH`)                          |
+| `--plantuml-server <URL>`  | Render PlantUML via a server (`PLANTUML_SERVER`)              |
 | `--image-protocol <NAME>`   | `auto`, `kitty`, `iterm2` or `blocks`                         |
 
 Built-in themes: `base16-ocean.dark`, `base16-eighties.dark`,
