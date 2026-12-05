@@ -40,8 +40,30 @@ Flags: `--no-plantuml`, `--plantuml-binary <PATH>` (env `PLANTUML_PATH`).
 As with mermaid, rendering is disabled in the `minus` pager when a graphics
 protocol is active.
 
+## Batching and caching
+
+Each `plantuml` run starts a JVM, which costs roughly a second. Two measures
+keep that off the per-diagram path:
+
+- **One run per document.** Before rendering, `render_document` collects all
+  PlantUML blocks not yet cached. With two or more, they are sent to a single
+  `plantuml -pipe -pipedelimitor <marker> -pipeNoStderr` run. PlantUML writes
+  each diagram's PNG followed by the marker line; with `-pipeNoStderr` a
+  diagram with an error gets its error text in place of the image, so each
+  diagram's outcome is known even though the exit status covers the whole run.
+  If the output doesn't split into exactly one result per diagram (an older
+  PlantUML without these flags, a block holding several `@start…` diagrams, a
+  crash), nothing is cached and each diagram is rendered on its own as before.
+  Stdin is written from a separate thread, as PlantUML writes images while
+  still reading input and would otherwise deadlock on a full pipe.
+- **A diagram cache.** Results (images and failures) are cached by source text
+  in `Config::diagram_cache`, shared by every clone of the config. The pager
+  re-renders the document on every resize and file change; only new or edited
+  diagrams reach `plantuml` (or `mmdc`) again, and a failure is reported once.
+
 ## Consequences
 
 - Requires Java (and Graphviz for most non-sequence diagrams) on the user's
   machine; this is an optional dependency, like `mmdc`.
-- Each diagram starts a JVM, which adds roughly a second per diagram.
+- A document costs one JVM start, not one per diagram; re-renders cost none
+  unless a diagram changed.

@@ -1,11 +1,11 @@
 use anyhow::{bail, Context, Result};
 use std::process::Command;
+use image::DynamicImage;
 use crate::render::Config;
-use crate::render::images::render_dynamic_image;
 
-/// Render a Mermaid diagram source string to a terminal image string.
+/// Render a Mermaid diagram source string to an image.
 /// Requires `mmdc` (mermaid-cli) to be available on PATH.
-pub fn render_mermaid(source: &str, config: &Config) -> Result<String> {
+pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
     // Check if mmdc is available
     let mmdc = &config.mermaid_binary;
     if which_mmdc(mmdc).is_err() {
@@ -47,14 +47,7 @@ pub fn render_mermaid(source: &str, config: &Config) -> Result<String> {
         bail!("mmdc failed: {stderr}");
     }
 
-    // Load PNG and render at natural size, scaling down only if wider than terminal.
-    let img = image::open(output_file.path())
-        .context("failed to load Mermaid PNG output")?;
-
-    let cell_px = crate::terminal::cell_pixel_width();
-    let natural_cols = (img.width() / cell_px).min(u16::MAX as u32) as u16;
-    let display_cols = natural_cols.min(config.width);
-    render_dynamic_image(&img, config, Some(display_cols))
+    image::open(output_file.path()).context("failed to load Mermaid PNG output")
 }
 
 /// Check if the mmdc binary exists and is executable.

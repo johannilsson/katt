@@ -98,6 +98,7 @@ fn main() -> Result<()> {
         theme: cli.theme.clone(),
         image_protocol: cli.image_protocol.clone(),
         kitty_store: None,
+        diagram_cache: render::DiagramCache::default(),
     };
 
     let pager_forced = cli.pager || invoked_as_mdless;
