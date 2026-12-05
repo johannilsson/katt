@@ -92,12 +92,16 @@ Either pager follows the files you are reading: when one changes on disk, mdcat
 re-renders and keeps your scroll position. Input piped through stdin isn't
 watched.
 
+Both pagers also follow the terminal's size: resize the window and text, tables,
+rules and images are laid out again for the new width once you stop resizing.
+Pass `--width` to keep a fixed width instead.
+
 ## Options
 
 | Option                      | Description                                                   |
 |-----------------------------|---------------------------------------------------------------|
 | `--pager`                   | Page the output                                               |
-| `--width <N>`               | Wrap at `N` columns instead of `$COLUMNS` or the detected width |
+| `--width <N>`               | Wrap at `N` columns instead of `$COLUMNS` or the detected width (the pager then stops following resizes) |
 | `--theme <NAME>`            | Syntax highlighting theme (default `base16-ocean.dark`)       |
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |

@@ -91,6 +91,9 @@ fn main() -> Result<()> {
     };
 
     let pager_forced = cli.pager || invoked_as_mdless;
+    // An explicit --width pins the layout; otherwise the pager follows the
+    // terminal as it is resized.
+    let width_pinned = cli.width.is_some();
 
     match &cli.command {
         Some(Commands::Completions { shell }) => {
@@ -99,11 +102,11 @@ fn main() -> Result<()> {
         }
         Some(Commands::Render { files }) => {
             let files = files.clone();
-            run(files, config, pager_forced)
+            run(files, config, pager_forced, width_pinned)
         }
         None => {
             let files = cli.files.clone();
-            run(files, config, pager_forced)
+            run(files, config, pager_forced, width_pinned)
         }
     }
 }
@@ -122,7 +125,15 @@ fn resolve_width(flag: Option<u16>, columns_env: Option<&str>, detect: impl FnOn
     .unwrap_or_else(detect)
 }
 
-fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool) -> Result<()> {
+/// Width to re-render the paged view at, or `None` when what is on screen is
+/// still current: nothing changed on disk and the terminal width (ignored when
+/// the width is pinned) matches the width last rendered.
+fn rerender_width(pinned: bool, rendered: u16, terminal: u16, file_changed: bool) -> Option<u16> {
+    let width = if pinned { rendered } else { terminal.max(1) };
+    (file_changed || width != rendered).then_some(width)
+}
+
+fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinned: bool) -> Result<()> {
     let mut sources = input::collect(files)?;
 
     // In the pager, keep the view in step with its files.
@@ -146,15 +157,23 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool) -> Result<(
         };
         let rendered = render::render_all(&sources, &render_config)?;
         let doc = render::build_kitty_document(&rendered, &store.borrow());
-        // Each refresh renders into a fresh store, as image ids restart at 1.
-        let mut refresh = || {
-            if !watcher.as_mut()?.changed() {
-                return None;
+        // Re-render when a file changes or the terminal is resized. Each
+        // refresh renders into a fresh store, as image ids restart at 1.
+        let mut rendered_width = render_config.width;
+        let mut refresh = |term_cols: u16| {
+            let file_changed = watcher.as_mut().is_some_and(|w| w.changed());
+            let width = rerender_width(width_pinned, rendered_width, term_cols, file_changed)?;
+            if file_changed {
+                input::reload(&mut sources).ok()?;
             }
-            input::reload(&mut sources).ok()?;
             let store = Rc::new(RefCell::new(render::KittyImageStore::new()));
-            let config = render::Config { kitty_store: Some(Rc::clone(&store)), ..render_config.clone() };
+            let config = render::Config {
+                width,
+                kitty_store: Some(Rc::clone(&store)),
+                ..render_config.clone()
+            };
             let rendered = render::render_all(&sources, &config).ok()?;
+            rendered_width = width;
             let doc = render::build_kitty_document(&rendered, &store.borrow());
             Some(doc)
         };
@@ -188,16 +207,22 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool) -> Result<(
 
     let rendered = render::render_all(&sources, &render_config)?;
 
-    if let (true, Some(mut watcher)) = (use_pager, watcher) {
+    if use_pager {
+        // Re-render when a file changes or the terminal is resized, so text,
+        // tables and rules are reflowed to the new width.
+        let mut rendered_width = render_config.width;
         pager::show_live(rendered, || {
-            if !watcher.changed() {
-                return None;
+            let file_changed = watcher.as_mut().is_some_and(|w| w.changed());
+            let width =
+                rerender_width(width_pinned, rendered_width, terminal::width(), file_changed)?;
+            if file_changed {
+                input::reload(&mut sources).ok()?;
             }
-            input::reload(&mut sources).ok()?;
-            render::render_all(&sources, &render_config).ok()
+            let config = render::Config { width, ..render_config.clone() };
+            let rendered = render::render_all(&sources, &config).ok()?;
+            rendered_width = width;
+            Some(rendered)
         })
-    } else if use_pager {
-        pager::show(rendered)
     } else {
         print!("{}", rendered);
         Ok(())
@@ -236,6 +261,35 @@ mod tests {
     #[test]
     fn missing_columns_uses_detected_width() {
         assert_eq!(resolve_width(None, None, || 77), 77);
+    }
+
+    #[test]
+    fn rerender_follows_terminal_width() {
+        assert_eq!(rerender_width(false, 80, 120, false), Some(120));
+        assert_eq!(rerender_width(false, 80, 60, false), Some(60));
+    }
+
+    #[test]
+    fn no_rerender_when_nothing_changed() {
+        assert_eq!(rerender_width(false, 80, 80, false), None);
+        assert_eq!(rerender_width(true, 80, 80, false), None);
+    }
+
+    #[test]
+    fn pinned_width_ignores_resize() {
+        assert_eq!(rerender_width(true, 50, 120, false), None);
+        assert_eq!(rerender_width(true, 50, 120, true), Some(50));
+    }
+
+    #[test]
+    fn file_change_rerenders_at_current_width() {
+        assert_eq!(rerender_width(false, 80, 80, true), Some(80));
+        assert_eq!(rerender_width(false, 80, 100, true), Some(100));
+    }
+
+    #[test]
+    fn zero_terminal_width_is_clamped() {
+        assert_eq!(rerender_width(false, 80, 0, false), Some(1));
     }
 
     #[test]

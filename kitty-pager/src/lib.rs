@@ -37,13 +37,18 @@ pub fn page(doc: KittyDocument, opts: PagerOptions) -> anyhow::Result<()> {
     input::run_pager(doc, &opts, None)
 }
 
-/// Like [`page`], but `refresh` is called every 250 ms while the user is idle.
-/// When it returns a new document, that replaces the current one in place and
-/// the scroll position is kept (clamped to the new length).
+/// Like [`page`], but `refresh` is called every 250 ms while the user is idle,
+/// with the terminal's current width in columns. When it returns a new
+/// document, that replaces the current one in place. The scroll position is
+/// kept (clamped to the new length), or, if the width changed since the last
+/// document, moved to the same relative place in the reflowed one.
+///
+/// Returning a document re-rendered for the new width is how text, tables and
+/// images follow a resized window.
 pub fn page_with_refresh(
     doc: KittyDocument,
     opts: PagerOptions,
-    refresh: &mut dyn FnMut() -> Option<KittyDocument>,
+    refresh: &mut dyn FnMut(u16) -> Option<KittyDocument>,
 ) -> anyhow::Result<()> {
     input::run_pager(doc, &opts, Some(refresh))
 }

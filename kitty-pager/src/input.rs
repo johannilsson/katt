@@ -149,7 +149,36 @@ fn status_suffix(mode: &InputMode, search: &Option<SearchState>) -> String {
 /// How long to wait for input before asking for a refreshed document.
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 
-type Refresh<'a> = Option<&'a mut dyn FnMut() -> Option<KittyDocument>>;
+/// Asked for a new document while idle; receives the terminal width in columns.
+type Refresh<'a> = Option<&'a mut dyn FnMut(u16) -> Option<KittyDocument>>;
+
+/// Keep the reader at the same relative place when the document is reflowed
+/// to a new width and its row count changes.
+fn rescale_top(top: usize, old_len: usize, new_len: usize) -> usize {
+    if old_len == 0 || new_len == 0 {
+        return 0;
+    }
+    (top * new_len / old_len).min(new_len - 1)
+}
+
+/// Cell size in pixels from the window size the terminal reports, if it
+/// reports pixel dimensions at all.
+fn cell_size_from_window(cols: u16, rows: u16, width_px: u16, height_px: u16) -> Option<(u32, u32)> {
+    if cols == 0 || rows == 0 || width_px == 0 || height_px == 0 {
+        return None;
+    }
+    let w = width_px as u32 / cols as u32;
+    let h = height_px as u32 / rows as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Current cell size in pixels, e.g. after the font was zoomed. Uses the
+/// window-size ioctl rather than an escape-sequence query, which would race
+/// with the event reader.
+fn current_cell_size() -> Option<(u32, u32)> {
+    let ws = crossterm::terminal::window_size().ok()?;
+    cell_size_from_window(ws.columns, ws.rows, ws.width, ws.height)
+}
 
 /// Run the interactive pager event loop.
 pub(crate) fn run_pager(mut doc: KittyDocument, opts: &PagerOptions, refresh: Refresh) -> Result<()> {
@@ -188,8 +217,11 @@ fn event_loop(
     let mut top_entry = 0usize;
     let mut transmitted: HashSet<u32> = HashSet::new();
     let mut screen_rows = opts.term_height;
-    let cell_w = opts.cell_pixel_width.max(1);
-    let cell_h = opts.cell_pixel_height.max(1);
+    let mut screen_cols = opts.term_width;
+    // The width the current document was rendered for.
+    let mut doc_cols = opts.term_width;
+    let mut cell_w = opts.cell_pixel_width.max(1);
+    let mut cell_h = opts.cell_pixel_height.max(1);
     let mut mode = InputMode::Normal;
     let mut search: Option<SearchState> = None;
 
@@ -204,10 +236,17 @@ fn event_loop(
 
     loop {
         if !event::poll(REFRESH_INTERVAL)? {
-            if let Some(new_doc) = refresh.as_mut().and_then(|r| r()) {
+            if let Some(new_doc) = refresh.as_mut().and_then(|r| r(screen_cols)) {
+                let old_len = entries.len();
                 *doc = new_doc;
                 *entries = layout(doc, cell_w, cell_h);
-                top_entry = top_entry.min(entries.len().saturating_sub(1));
+                top_entry = if doc_cols != screen_cols {
+                    // Reflowed: lines moved, so keep the relative position.
+                    rescale_top(top_entry, old_len, entries.len())
+                } else {
+                    top_entry.min(entries.len().saturating_sub(1))
+                };
+                doc_cols = screen_cols;
                 // Re-run search on the new layout so match indices stay valid.
                 if let Some(ref mut s) = search {
                     s.matches = find_matches(entries, &s.query);
@@ -353,8 +392,16 @@ fn event_loop(
                 stdout.flush()?;
             }
 
-            Event::Resize(_new_cols, new_rows) => {
+            Event::Resize(new_cols, new_rows) => {
+                // Redraw the current document right away; the reflow to the
+                // new width is asked of `refresh` once resizing settles (the
+                // next idle tick), so dragging a window edge stays smooth.
                 screen_rows = new_rows;
+                screen_cols = new_cols;
+                if let Some((w, h)) = current_cell_size() {
+                    cell_w = w;
+                    cell_h = h;
+                }
                 *entries = layout(doc, cell_w, cell_h);
                 let max_top = entries.len().saturating_sub(1);
                 top_entry = top_entry.min(max_top);
@@ -404,6 +451,33 @@ mod tests {
                 display_cols: None,
             })],
         }
+    }
+
+    #[test]
+    fn rescale_top_keeps_relative_position() {
+        assert_eq!(rescale_top(50, 100, 200), 100);
+        assert_eq!(rescale_top(50, 100, 50), 25);
+        assert_eq!(rescale_top(0, 100, 200), 0);
+    }
+
+    #[test]
+    fn rescale_top_stays_in_bounds() {
+        assert_eq!(rescale_top(99, 100, 10), 9);
+        assert_eq!(rescale_top(5, 0, 10), 0);
+        assert_eq!(rescale_top(5, 10, 0), 0);
+    }
+
+    #[test]
+    fn cell_size_from_window_divides_pixels_by_cells() {
+        assert_eq!(cell_size_from_window(80, 24, 800, 480), Some((10, 20)));
+        assert_eq!(cell_size_from_window(100, 50, 1650, 1700), Some((16, 34)));
+    }
+
+    #[test]
+    fn cell_size_from_window_none_without_pixel_info() {
+        assert_eq!(cell_size_from_window(80, 24, 0, 0), None);
+        assert_eq!(cell_size_from_window(0, 24, 800, 480), None);
+        assert_eq!(cell_size_from_window(80, 24, 79, 480), None);
     }
 
     #[test]
