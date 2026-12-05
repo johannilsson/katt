@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn a_mark_into_bold_keeps_the_bold_and_is_numbered_once() {
         let out = render("A **bold** word.\n", vec![ann(AnnotationKind::Delete, "A ", Some("bold word"), None)]);
-        assert!(out.contains(&format!("\x1b[1m{STRIKE_RED}bold{STRIKE_RED_OFF}\x1b[0m{STRIKE_RED} word{STRIKE_RED_OFF}{}", marker(1, DEFAULT_FG))), "{out:?}");
+        assert!(out.contains(&format!("\x1b[1m{STRIKE_RED}bold{STRIKE_RED_OFF}\x1b[22m{STRIKE_RED} word{STRIKE_RED_OFF}{}", marker(1, DEFAULT_FG))), "{out:?}");
         assert_eq!(out.matches(&marker(1, DEFAULT_FG)).count(), 1, "{out:?}");
     }
 

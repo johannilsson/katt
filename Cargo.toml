@@ -60,6 +60,7 @@ folio = { git = "https://github.com/johannilsson/folio", rev = "4778a5f0b43e6c3b
 
 # Optional: network image fetching
 ureq = { version = "3", optional = true }
+unicode-width = "0.2.3"
 
 [profile.release]
 opt-level = 3

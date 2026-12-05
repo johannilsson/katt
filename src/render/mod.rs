@@ -13,6 +13,7 @@ mod links;
 pub mod annotations;
 
 pub use markdown::render_document;
+pub use code::parse_theme;
 
 /// In-progress store that accumulates images captured during Kitty-pager rendering.
 ///
