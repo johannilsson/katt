@@ -7,13 +7,17 @@ use crate::input::Source;
 mod markdown;
 mod code;
 mod images;
+mod diagrams;
 mod mermaid;
+mod plantuml;
+mod plantuml_server;
 mod links;
 #[cfg(feature = "annotations")]
 pub mod annotations;
 
 pub use markdown::render_document;
 pub use code::parse_theme;
+pub use diagrams::DiagramCache;
 
 /// In-progress store that accumulates images captured during Kitty-pager rendering.
 ///
@@ -58,6 +62,10 @@ pub struct Config {
     pub images: bool,
     pub mermaid: bool,
     pub mermaid_binary: String,
+    pub plantuml: bool,
+    pub plantuml_binary: String,
+    /// Base URL of a PlantUML server to render with before trying `plantuml`.
+    pub plantuml_server: Option<String>,
     pub theme: String,
     pub image_protocol: Option<String>,
     /// When `Some`, images are captured into the store instead of being encoded
@@ -69,6 +77,9 @@ pub struct Config {
     /// The annotations of the document being rendered, set per source by `render_all`.
     #[cfg(feature = "annotations")]
     pub overlay: Option<Rc<annotations::Overlay>>,
+    /// Rendered mermaid/PlantUML diagrams, shared by every clone of this
+    /// config so re-renders (pager resize, file change) reuse them.
+    pub diagram_cache: DiagramCache,
 }
 
 /// The pending annotations of `source`, when `--annotations` is on and it is

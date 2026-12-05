@@ -1,0 +1,148 @@
+use anyhow::Result;
+use image::DynamicImage;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::render::Config;
+use crate::render::images::render_dynamic_image;
+
+/// Which external tool renders a diagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DiagramKind {
+    Mermaid,
+    PlantUml,
+}
+
+/// Outcome of rendering one diagram: the image, or an error message.
+pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
+
+/// Rendered diagrams, keyed by kind and source text.
+///
+/// Rendering a diagram means starting an external process (`mmdc`, or a JVM
+/// for `plantuml`), which is slow. The pager re-renders the whole document on
+/// every resize or file change, so results are kept here and only new or
+/// edited diagrams are rendered again. Failures are kept too, so a broken
+/// diagram is reported once rather than on every re-render.
+///
+/// Cloning is cheap and shares the same store, so every `Config` cloned from
+/// the original sees the same cache.
+#[derive(Clone, Default)]
+pub struct DiagramCache {
+    entries: Rc<RefCell<HashMap<(DiagramKind, String), DiagramResult>>>,
+    /// Set once the PlantUML server has proved unreachable, so later diagrams
+    /// go straight to the local `plantuml` instead of waiting on it again.
+    plantuml_server_down: Rc<Cell<bool>>,
+}
+
+impl DiagramCache {
+    pub fn plantuml_server_down(&self) -> bool {
+        self.plantuml_server_down.get()
+    }
+
+    pub fn set_plantuml_server_down(&self) {
+        self.plantuml_server_down.set(true);
+    }
+
+    pub fn contains(&self, kind: DiagramKind, source: &str) -> bool {
+        self.entries.borrow().contains_key(&(kind, source.to_string()))
+    }
+
+    pub fn insert(&self, kind: DiagramKind, source: &str, result: DiagramResult) {
+        self.entries.borrow_mut().insert((kind, source.to_string()), result);
+    }
+
+    /// Return the cached result for `source`, rendering it with `render` on a
+    /// miss. A failure is reported on stderr once, when it is first rendered.
+    pub fn get_or_render(
+        &self,
+        kind: DiagramKind,
+        source: &str,
+        render: impl FnOnce() -> Result<DynamicImage>,
+    ) -> DiagramResult {
+        let key = (kind, source.to_string());
+        if let Some(result) = self.entries.borrow().get(&key) {
+            return result.clone();
+        }
+        let result = render().map(Rc::new).map_err(|e| format!("{e:#}"));
+        if let Err(e) = &result {
+            eprintln!("mdcat: {} render failed: {e}", kind.name());
+        }
+        self.entries.borrow_mut().insert(key, result.clone());
+        result
+    }
+}
+
+impl DiagramKind {
+    fn name(self) -> &'static str {
+        match self {
+            DiagramKind::Mermaid => "mermaid",
+            DiagramKind::PlantUml => "plantuml",
+        }
+    }
+}
+
+/// Display a rendered diagram at its natural size, scaled down only if it is
+/// wider than the terminal (see ADR-0003).
+pub fn display_diagram(img: &DynamicImage, config: &Config) -> Result<String> {
+    let cell_px = crate::terminal::cell_pixel_width().max(1);
+    let natural_cols = (img.width() / cell_px).min(u16::MAX as u32) as u16;
+    let display_cols = natural_cols.min(config.width);
+    render_dynamic_image(img, config, Some(display_cols))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+    use std::cell::Cell;
+
+    fn tiny() -> DynamicImage {
+        DynamicImage::new_rgba8(2, 2)
+    }
+
+    #[test]
+    fn renders_once_per_source() {
+        let cache = DiagramCache::default();
+        let calls = Cell::new(0);
+        for _ in 0..3 {
+            let r = cache.get_or_render(DiagramKind::PlantUml, "A -> B", || {
+                calls.set(calls.get() + 1);
+                Ok(tiny())
+            });
+            assert!(r.is_ok());
+        }
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn failures_are_cached() {
+        let cache = DiagramCache::default();
+        let calls = Cell::new(0);
+        for _ in 0..2 {
+            let r = cache.get_or_render(DiagramKind::Mermaid, "graph TD", || {
+                calls.set(calls.get() + 1);
+                bail!("boom")
+            });
+            assert_eq!(r.unwrap_err(), "boom");
+        }
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn kinds_and_sources_are_separate_keys() {
+        let cache = DiagramCache::default();
+        cache.insert(DiagramKind::Mermaid, "x", Ok(Rc::new(tiny())));
+        assert!(cache.contains(DiagramKind::Mermaid, "x"));
+        assert!(!cache.contains(DiagramKind::PlantUml, "x"));
+        assert!(!cache.contains(DiagramKind::Mermaid, "y"));
+    }
+
+    #[test]
+    fn clones_share_the_cache() {
+        let cache = DiagramCache::default();
+        let clone = cache.clone();
+        clone.insert(DiagramKind::PlantUml, "x", Err("bad".into()));
+        assert!(cache.contains(DiagramKind::PlantUml, "x"));
+    }
+}

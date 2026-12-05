@@ -6,7 +6,9 @@ use unicode_width::UnicodeWidthChar;
 use crate::render::Config;
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
+use crate::render::diagrams::{display_diagram, DiagramKind};
 use crate::render::mermaid::render_mermaid;
+use crate::render::plantuml::{self, is_plantuml_lang, render_plantuml};
 use crate::render::links::osc8_link_for;
 
 /// Parse and render a markdown document to an ANSI string.
@@ -24,6 +26,10 @@ pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config)
     let markdown = sanitize_control_chars(markdown);
     let root = parse_document(&arena, &markdown, &options);
 
+    if config.plantuml {
+        plantuml::prerender(&plantuml_sources(root), config);
+    }
+
     let mut output = String::new();
     render_node(root, &mut output, base_dir, config, 0, false)?;
     #[cfg(feature = "annotations")]
@@ -31,6 +37,37 @@ pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config)
         output.push_str(&overlay.leftovers(config.width as usize));
     }
     Ok(output)
+}
+
+/// Sources of all PlantUML code blocks in the document, in order.
+fn plantuml_sources<'a>(root: &'a AstNode<'a>) -> Vec<String> {
+    root.descendants()
+        .filter_map(|node| match &node.data.borrow().value {
+            NodeValue::CodeBlock(cb) if is_plantuml_lang(code_block_lang(&cb.info)) => {
+                Some(cb.literal.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Render a diagram block as an image (cached), or as its source with an
+/// install hint if the external tool is missing or fails.
+fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize) -> String {
+    let result = config.diagram_cache.get_or_render(kind, code, || match kind {
+        DiagramKind::Mermaid => render_mermaid(code, config),
+        DiagramKind::PlantUml => render_plantuml(code, config),
+    });
+    if let Ok(img) = result {
+        if let Ok(rendered) = display_diagram(&img, config) {
+            return rendered;
+        }
+    }
+    let hint = match kind {
+        DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli",
+        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download",
+    };
+    format!("{}\x1b[2m[{hint}]\x1b[0m\n\n", render_code_block(code, "", config, indent))
 }
 
 fn render_node<'a>(
@@ -152,19 +189,14 @@ fn render_node<'a>(
         }
 
         NodeValue::CodeBlock(cb) => {
-            let lang = cb.info.split_whitespace().next().unwrap_or("").to_string();
+            let lang = code_block_lang(&cb.info).to_string();
             let code = cb.literal.clone();
             drop(data);
 
             if lang == "mermaid" && config.mermaid {
-                match render_mermaid(&code, config) {
-                    Ok(img_str) => output.push_str(&img_str),
-                    Err(e) => {
-                        eprintln!("mdcat: mermaid render failed: {e}");
-                        output.push_str(&render_code_block(&code, "", config, indent));
-                        output.push_str("\x1b[2m[Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli]\x1b[0m\n\n");
-                    }
-                }
+                output.push_str(&render_diagram(DiagramKind::Mermaid, &code, config, indent));
+            } else if is_plantuml_lang(&lang) && config.plantuml {
+                output.push_str(&render_diagram(DiagramKind::PlantUml, &code, config, indent));
             } else {
                 output.push_str(&render_code_block(&code, &lang, config, indent));
             }
@@ -498,6 +530,18 @@ fn render_list_item<'a>(
     }
 
     Ok(())
+}
+
+/// The language named by a fenced code block's info string.
+///
+/// The language is the first word, but attributes may follow it after a comma
+/// with no space (rustdoc's `rust,ignore`, `rust,no_run`); those would
+/// otherwise make the language unrecognised and the block unhighlighted.
+fn code_block_lang(info: &str) -> &str {
+    info.trim_start()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .unwrap_or("")
 }
 
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
@@ -1038,6 +1082,9 @@ mod tests {
             images: false,
             mermaid: false,
             mermaid_binary: String::new(),
+            plantuml: false,
+            plantuml_binary: String::new(),
+            plantuml_server: None,
             theme: String::new(),
             image_protocol: None,
             kitty_store: None,
@@ -1045,6 +1092,7 @@ mod tests {
             annotations: false,
             #[cfg(feature = "annotations")]
             overlay: None,
+            diagram_cache: Default::default(),
         }
     }
 
@@ -1115,6 +1163,26 @@ mod tests {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_info_with_comma_attributes_is_highlighted() {
+        // rustdoc-style info strings (`rust,ignore`) name the language before the comma.
+        let plain = render_document("```rust\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
+        let attrs = render_document("```rust,ignore\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
+        assert_eq!(attrs, plain, "got: {attrs:?}");
+        assert!(!attrs.contains("rust,ignore"), "got: {attrs:?}");
+    }
+
+    #[test]
+    fn code_block_lang_helper() {
+        assert_eq!(code_block_lang("rust"), "rust");
+        assert_eq!(code_block_lang("rust,ignore"), "rust");
+        assert_eq!(code_block_lang("rust, no_run"), "rust");
+        assert_eq!(code_block_lang("python title=\"x.py\""), "python");
+        assert_eq!(code_block_lang("  sh  "), "sh");
+        assert_eq!(code_block_lang(""), "");
+        assert_eq!(code_block_lang(",ignore"), "");
     }
 
     #[test]
@@ -1865,5 +1933,58 @@ mod tests {
         let result = render_document(md, None, &test_config(24)).unwrap();
         let lines: Vec<&str> = result.lines().filter(|l| !l.is_empty()).collect();
         assert!(lines[1].starts_with("  ") && !lines[1].starts_with("   "), "{result:?}");
+    }
+
+    #[test]
+    fn plantuml_block_is_code_when_disabled() {
+        let md = "```plantuml\nAlice -> Bob: hi\n```\n";
+        let result = render_document(md, None, &test_config(80)).unwrap();
+        assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
+        assert!(!result.contains("Install plantuml"), "{result:?}");
+    }
+
+    #[test]
+    fn plantuml_falls_back_to_code_with_hint_when_binary_missing() {
+        let mut config = test_config(80);
+        config.plantuml = true;
+        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        let md = "```puml\nAlice -> Bob: hi\n```\n";
+        let result = render_document(md, None, &config).unwrap();
+        assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
+        assert!(result.contains("Install plantuml"), "{result:?}");
+    }
+
+    #[test]
+    fn cached_plantuml_diagram_is_shown_without_running_plantuml() {
+        let mut config = test_config(80);
+        config.plantuml = true;
+        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.image_protocol = Some("blocks".into());
+        let img = image::DynamicImage::new_rgba8(4, 4);
+        config.diagram_cache.insert(DiagramKind::PlantUml, "A -> B\n", Ok(std::rc::Rc::new(img)));
+        let result = render_document("```plantuml\nA -> B\n```\n", None, &config).unwrap();
+        assert!(!result.contains("Install plantuml"), "{result:?}");
+        assert!(!strip_ansi(&result).contains("A -> B"), "{result:?}");
+    }
+
+    #[test]
+    fn failed_diagram_is_cached_across_renders() {
+        let mut config = test_config(80);
+        config.plantuml = true;
+        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        let md = "```puml\nA -> B\n```\n";
+        render_document(md, None, &config).unwrap();
+        assert!(config.diagram_cache.contains(DiagramKind::PlantUml, "A -> B\n"));
+        // A clone (as the pager makes on resize) still renders the fallback.
+        let again = render_document(md, None, &config.clone()).unwrap();
+        assert!(again.contains("Install plantuml"), "{again:?}");
+    }
+
+    #[test]
+    fn collects_plantuml_sources_from_whole_document() {
+        let md = "```plantuml\nA\n```\n\n- item\n\n  ```puml\n  B\n  ```\n\n> ```plantuml\n> C\n> ```\n\n```mermaid\nD\n```\n";
+        let arena = Arena::new();
+        let root = parse_document(&arena, md, &Options::default());
+        assert_eq!(plantuml_sources(root), vec!["A\n", "B\n", "C\n"]);
     }
 }

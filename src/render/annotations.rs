@@ -294,11 +294,15 @@ fn markdown(text: &str, width: usize) -> String {
         images: false,
         mermaid: false,
         mermaid_binary: String::new(),
+        plantuml: false,
+        plantuml_binary: String::new(),
+        plantuml_server: None,
         theme: "base16-ocean.dark".into(),
         image_protocol: None,
         kitty_store: None,
         annotations: false,
         overlay: None,
+        diagram_cache: Default::default(),
     };
     match render_document(text, None, &config) {
         Ok(out) => out.trim().to_string(),
@@ -375,11 +379,15 @@ mod tests {
             images: false,
             mermaid: false,
             mermaid_binary: String::new(),
+            plantuml: false,
+            plantuml_binary: String::new(),
+            plantuml_server: None,
             theme: String::new(),
             image_protocol: None,
             kitty_store: None,
             annotations: true,
             overlay: Overlay::new(md, annotations).map(Rc::new),
+            diagram_cache: Default::default(),
         };
         render_document(md, None, &config).unwrap()
     }

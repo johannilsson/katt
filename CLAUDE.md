@@ -17,6 +17,9 @@ cat README.md | cargo run
 # Build with network image support
 cargo build --features network-images
 
+# Build without PlantUML server support (and without ureq)
+cargo build --no-default-features
+
 # Check / lint
 cargo check
 cargo clippy
@@ -37,10 +40,13 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 **`src/render/`** — The rendering pipeline:
 - `mod.rs` — `Config` struct passed through the whole pipeline; `render_all()` joins multiple sources with separator lines
-- `markdown.rs` — Core: walks the `comrak` AST recursively via `render_node()` / `render_inline()`. Dispatches to specialized renderers for code blocks (mermaid or syntax-highlighted), images, links, tables
+- `markdown.rs` — Core: walks the `comrak` AST recursively via `render_node()` / `render_inline()`. Dispatches to specialized renderers for code blocks (mermaid, PlantUML or syntax-highlighted), images, links, tables
 - `code.rs` — Syntax highlighting via `syntect`
 - `images.rs` — Image loading (local/SVG/remote) + `rasterize_svg()` (resvg → tiny-skia → DynamicImage) + `render_dynamic_image()` (viuer). **Note:** viuer prints directly to stdout — it cannot be captured to a string. The function returns `Ok(String::new())` after viuer has already printed.
 - `mermaid.rs` — Shells out to `mmdc` (mermaid-cli): writes `.mmd` temp file → runs `mmdc -b transparent` → reads SVG → rasterizes via `images::rasterize_svg()` → renders via viuer. Gracefully degrades to a code block with install hint if `mmdc` is not found.
+- `plantuml.rs` — Shells out to `plantuml -tpng -pipe` (source on stdin, PNG on stdout; `@startuml`/`@enduml` added if missing). Handles ` ```plantuml ` and ` ```puml ` fences. `prerender()` batches all uncached diagrams of a document into one `plantuml` run (`-pipedelimitor`/`-pipeNoStderr`), falling back to one run per diagram if the output can't be split (see ADR-0004).
+- `plantuml_server.rs` — `--plantuml-server`: `GET <base>/png/<encoded>` (deflate + PlantUML base64), `skinparam dpi 192` injected for `@startuml`. `ServerError::Diagram` (server rejected it) vs `Unavailable` (fall back to local `plantuml`; server marked down for the run). HTTP via `ureq` behind the default `plantuml-server` feature (see ADR-0005).
+- `diagrams.rs` — `DiagramCache` (source → image or error, shared by every clone of `Config`, so pager re-renders don't re-run `mmdc`/`plantuml`) and `display_diagram()` (natural-size display).
 - `links.rs` — OSC 8 hyperlink escape sequences
 
 **`src/terminal.rs`** — Terminal width/height detection, TTY check, and image protocol detection. Protocol priority: Kitty (`$TERM=xterm-kitty`) → iTerm2/WezTerm (`$TERM_PROGRAM`) → Unicode blocks fallback. Overridable via `--image-protocol`.
@@ -58,6 +64,9 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 - **Embedded pager**: `minus` is used instead of spawning `less -R` so that terminal graphics escape sequences survive pagination intact (see ADR-0001).
 - **Mermaid**: Shelled out to `mmdc` (Node.js mermaid-cli). The pipeline is: source → temp `.mmd` → `mmdc` → SVG → `resvg` rasterize → `viuer` display (see ADR-0002). Graceful degradation if `mmdc` is absent.
+- **PlantUML**: Shelled out to the `plantuml` CLI, piped via stdin/stdout, PNG at `-Sdpi=192`, one batched JVM per document (see ADR-0004). `--no-plantuml` / `--plantuml-binary` (`PLANTUML_PATH`).
+- **Diagram cache**: Rendered mermaid/PlantUML diagrams (and failures) are cached by source in `Config::diagram_cache`, so resizes and file reloads only render new or edited diagrams.
+- **PlantUML server**: Opt-in via `--plantuml-server` / `PLANTUML_SERVER`, never a default URL (diagrams would leave the machine). mdcat doesn't start or manage the server (see ADR-0005).
 - **Network images**: Behind the `network-images` feature flag (enables `ureq`). Off by default.
 - **`mdless` symlink**: Symlinking `mdless → mdcat` auto-enables pager mode, following the `vim`/`view` convention.
 - **viuer side-effect**: Image rendering bypasses the string-building pipeline — viuer writes directly to stdout. The ANSI output string and viuer output are interleaved on stdout, which means rendering order matters.
