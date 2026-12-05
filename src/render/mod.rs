@@ -10,6 +10,7 @@ mod images;
 mod diagrams;
 mod mermaid;
 mod plantuml;
+mod plantuml_server;
 mod links;
 
 pub use markdown::render_document;
@@ -61,6 +62,8 @@ pub struct Config {
     pub mermaid_binary: String,
     pub plantuml: bool,
     pub plantuml_binary: String,
+    /// Base URL of a PlantUML server to render with before trying `plantuml`.
+    pub plantuml_server: Option<String>,
     pub theme: String,
     pub image_protocol: Option<String>,
     /// When `Some`, images are captured into the store instead of being encoded

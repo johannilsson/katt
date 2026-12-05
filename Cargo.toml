@@ -14,8 +14,11 @@ name = "mdcat"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["plantuml-server"]
 network-images = ["ureq"]
+# Render PlantUML via a server (--plantuml-server). Only contacts a server
+# when one is configured.
+plantuml-server = ["ureq"]
 
 [dependencies]
 # Kitty pager (workspace sibling)
@@ -47,6 +50,9 @@ terminal_size = "0.4"
 
 # Unix FFI for terminal pixel size queries
 libc = "0.2"
+
+# Deflate for PlantUML server URLs (already used by the png decoder)
+flate2 = "1"
 
 # Temp files (for Mermaid mmdc subprocess)
 tempfile = "3"

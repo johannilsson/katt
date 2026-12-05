@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::render::Config;
 use crate::render::diagrams::{DiagramKind, DiagramResult};
+use crate::render::plantuml_server::{self, ServerError};
 
 /// Arguments shared by every PlantUML invocation. `-pipe` reads diagrams from
 /// stdin and writes PNGs to stdout. PlantUML renders PNGs with its own Java2D
@@ -27,6 +28,12 @@ pub fn is_plantuml_lang(lang: &str) -> bool {
 /// Render one PlantUML diagram to an image.
 /// Requires `plantuml` to be available on PATH (or `config.plantuml_binary`).
 pub fn render_plantuml(source: &str, config: &Config) -> Result<DynamicImage> {
+    match render_on_server(source, config) {
+        Some(Ok(img)) => return Ok(img),
+        Some(Err(e)) => bail!("plantuml server: {e}"),
+        None => {}
+    }
+
     let binary = &config.plantuml_binary;
     ensure_available(binary)?;
 
@@ -58,6 +65,23 @@ pub fn prerender(sources: &[String], config: &Config) {
             pending.push(source);
         }
     }
+
+    // With a server, render there; whatever is left (the server went down)
+    // is batched locally below.
+    if config.plantuml_server.is_some() {
+        pending.retain(|source| match render_on_server(source, config) {
+            Some(result) => {
+                let result = result.map(Rc::new).map_err(|e| format!("plantuml server: {e}"));
+                if let Err(e) = &result {
+                    eprintln!("mdcat: plantuml render failed: {e}");
+                }
+                cache.insert(DiagramKind::PlantUml, source, result);
+                false
+            }
+            None => true,
+        });
+    }
+
     if pending.len() < 2 || ensure_available(&config.plantuml_binary).is_err() {
         return;
     }
@@ -77,6 +101,27 @@ pub fn prerender(sources: &[String], config: &Config) {
             eprintln!("mdcat: plantuml render failed: {e}");
         }
         cache.insert(DiagramKind::PlantUml, source, result);
+    }
+}
+
+/// Render on the configured PlantUML server. `None` means "render locally
+/// instead": no server is configured, or it is unreachable (reported once,
+/// after which it isn't tried again this run). A diagram the server rejects
+/// is `Some(Err(..))`, as rendering it locally would fail the same way.
+fn render_on_server(source: &str, config: &Config) -> Option<std::result::Result<DynamicImage, String>> {
+    let server = config.plantuml_server.as_deref()?;
+    let cache = &config.diagram_cache;
+    if cache.plantuml_server_down() {
+        return None;
+    }
+    match plantuml_server::fetch(server, &wrap_source(source)) {
+        Ok(img) => Some(Ok(img)),
+        Err(ServerError::Diagram(e)) => Some(Err(e)),
+        Err(ServerError::Unavailable(e)) => {
+            eprintln!("mdcat: plantuml server {server} unavailable ({e}); using local plantuml");
+            cache.set_plantuml_server_down();
+            None
+        }
     }
 }
 
@@ -187,6 +232,7 @@ mod tests {
             mermaid_binary: String::new(),
             plantuml: true,
             plantuml_binary: binary.into(),
+            plantuml_server: None,
             theme: String::new(),
             image_protocol: Some("blocks".into()),
             kitty_store: None,
@@ -366,5 +412,84 @@ mod tests {
         // Everything is cached now: a second pass starts no process.
         prerender(&sources, &config);
         assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    }
+
+    #[cfg(feature = "plantuml-server")]
+    mod server {
+        use super::*;
+        use crate::render::plantuml_server::tests::{http_response, serve};
+
+        fn server_config(base: &str, binary: &str) -> Config {
+            let mut config = test_config(binary);
+            config.plantuml_server = Some(base.to_string());
+            config
+        }
+
+        #[test]
+        fn server_renders_without_local_plantuml() {
+            let (base, handle) = serve(vec![
+                http_response("200 OK", &[], &png(3)),
+                http_response("200 OK", &[], &png(5)),
+            ]);
+            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            prerender(&["A -> B".into(), "C -> D".into()], &config);
+            assert_eq!(handle.join().unwrap().len(), 2);
+            let get = |s: &str| {
+                config.diagram_cache.get_or_render(DiagramKind::PlantUml, s, || bail!("not cached"))
+            };
+            assert_eq!(get("A -> B").unwrap().width(), 3);
+            assert_eq!(get("C -> D").unwrap().width(), 5);
+            assert!(!config.diagram_cache.plantuml_server_down());
+        }
+
+        #[test]
+        fn diagram_rejected_by_server_is_not_retried_locally() {
+            let (base, handle) = serve(vec![http_response(
+                "400 ERROR",
+                &["X-PlantUML-Diagram-Error: Syntax Error?"],
+                b"",
+            )]);
+            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            let err = render_plantuml("oops", &config).unwrap_err();
+            assert_eq!(err.to_string(), "plantuml server: Syntax Error?");
+            assert!(!config.diagram_cache.plantuml_server_down());
+            handle.join().unwrap();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn unreachable_server_falls_back_to_one_local_batch() {
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = tempfile::tempdir().unwrap();
+            let canned = dir.path().join("out.bin");
+            let calls = dir.path().join("calls");
+            let (a, b) = (png(3), png(5));
+            std::fs::write(&canned, batch(&[&a, &b], "\n")).unwrap();
+            let script = dir.path().join("plantuml");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\necho x >> '{}'\ncat > /dev/null\ncat '{}'\n",
+                    calls.display(),
+                    canned.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            // Nothing listens on this port.
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let config = server_config(&format!("http://127.0.0.1:{port}"), script.to_str().unwrap());
+            prerender(&["A -> B".into(), "C -> D".into()], &config);
+
+            assert!(config.diagram_cache.plantuml_server_down());
+            assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+            let get = |s: &str| {
+                config.diagram_cache.get_or_render(DiagramKind::PlantUml, s, || bail!("not cached"))
+            };
+            assert_eq!(get("A -> B").unwrap().width(), 3);
+            assert_eq!(get("C -> D").unwrap().width(), 5);
+        }
     }
 }

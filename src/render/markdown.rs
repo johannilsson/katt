@@ -1008,6 +1008,7 @@ mod tests {
             mermaid_binary: String::new(),
             plantuml: false,
             plantuml_binary: String::new(),
+            plantuml_server: None,
             theme: String::new(),
             image_protocol: None,
             kitty_store: None,

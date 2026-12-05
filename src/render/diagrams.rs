@@ -1,6 +1,6 @@
 use anyhow::Result;
 use image::DynamicImage;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -30,9 +30,20 @@ pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 #[derive(Clone, Default)]
 pub struct DiagramCache {
     entries: Rc<RefCell<HashMap<(DiagramKind, String), DiagramResult>>>,
+    /// Set once the PlantUML server has proved unreachable, so later diagrams
+    /// go straight to the local `plantuml` instead of waiting on it again.
+    plantuml_server_down: Rc<Cell<bool>>,
 }
 
 impl DiagramCache {
+    pub fn plantuml_server_down(&self) -> bool {
+        self.plantuml_server_down.get()
+    }
+
+    pub fn set_plantuml_server_down(&self) {
+        self.plantuml_server_down.set(true);
+    }
+
     pub fn contains(&self, kind: DiagramKind, source: &str) -> bool {
         self.entries.borrow().contains_key(&(kind, source.to_string()))
     }

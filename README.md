@@ -71,6 +71,28 @@ are optional; they're added if missing. If `plantuml` isn't on your `PATH`,
 diagrams are shown as code blocks with an install hint. Use
 `--plantuml-binary` or `PLANTUML_PATH` to point at a binary somewhere else.
 
+All PlantUML diagrams in a document are rendered with a single `plantuml`
+run, and rendered diagrams are cached, so resizing the pager or editing the
+file only renders new or changed diagrams.
+
+#### Using a PlantUML server
+
+Each `plantuml` run starts a JVM (about a second). If you render PlantUML
+often, keep a server running and point mdcat at it:
+
+```bash
+plantuml -picoweb:8080 &                                    # built-in server
+docker run -d -p 8080:8080 plantuml/plantuml-server:jetty   # or the official image
+
+mdcat --plantuml-server http://localhost:8080 doc.md        # or set PLANTUML_SERVER
+```
+
+If the server can't be reached, mdcat falls back to the local `plantuml`.
+mdcat only contacts a server you configure. A public server such as
+`https://www.plantuml.com/plantuml` works too, but it receives your diagrams'
+contents. Server support is a default Cargo feature (`plantuml-server`);
+build with `--no-default-features` to leave it, and its HTTP client, out.
+
 ## Terminal support
 
 mdcat detects your terminal and picks an image protocol automatically:
@@ -124,6 +146,7 @@ Pass `--width` to keep a fixed width instead.
 | `--mermaid-binary <PATH>`   | Path to `mmdc` (`MMDC_PATH`)                                  |
 | `--no-plantuml`             | Show PlantUML blocks as code                                  |
 | `--plantuml-binary <PATH>`  | Path to `plantuml` (`PLANTUML_PATH`)                          |
+| `--plantuml-server <URL>`  | Render PlantUML via a server (`PLANTUML_SERVER`)              |
 | `--image-protocol <NAME>`   | `auto`, `kitty`, `iterm2` or `blocks`                         |
 
 Built-in themes: `base16-ocean.dark`, `base16-eighties.dark`,

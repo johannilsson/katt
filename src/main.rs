@@ -52,6 +52,10 @@ struct Cli {
     #[arg(long, default_value = "plantuml", env = "PLANTUML_PATH")]
     plantuml_binary: String,
 
+    /// Render PlantUML via a server, e.g. http://localhost:8080 (falls back to plantuml if unreachable)
+    #[arg(long, value_name = "URL", env = "PLANTUML_SERVER")]
+    plantuml_server: Option<String>,
+
     /// Syntax highlighting theme
     #[arg(long, default_value = "base16-ocean.dark", value_parser = render::parse_theme)]
     theme: String,
@@ -95,6 +99,7 @@ fn main() -> Result<()> {
         mermaid_binary: cli.mermaid_binary.clone(),
         plantuml: !cli.no_plantuml,
         plantuml_binary: cli.plantuml_binary.clone(),
+        plantuml_server: cli.plantuml_server.clone().filter(|s| !s.is_empty()),
         theme: cli.theme.clone(),
         image_protocol: cli.image_protocol.clone(),
         kitty_store: None,
@@ -330,5 +335,8 @@ mod tests {
         let cli = Cli::try_parse_from(["mdcat", "--no-plantuml", "--plantuml-binary", "/opt/puml"]).unwrap();
         assert!(cli.no_plantuml);
         assert_eq!(cli.plantuml_binary, "/opt/puml");
+        assert_eq!(cli.plantuml_server, None);
+        let cli = Cli::try_parse_from(["mdcat", "--plantuml-server", "http://localhost:8080"]).unwrap();
+        assert_eq!(cli.plantuml_server.as_deref(), Some("http://localhost:8080"));
     }
 }
