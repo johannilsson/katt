@@ -1,7 +1,7 @@
 # mdcat
 
 `cat` for Markdown. Render formatted Markdown in the terminal, with syntax
-highlighting, tables, inline images, and real Mermaid diagrams.
+highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 
 ![mdcat rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](docs/screenshots/formatting.png)
 
@@ -22,6 +22,7 @@ mdcat --pager long-doc.md
 - **Inline images** (PNG, JPEG, GIF, WebP and SVG) using the best protocol
   your terminal supports
 - **Mermaid diagrams** rendered as images, not ASCII art
+- **PlantUML diagrams** (` ```plantuml ` / ` ```puml ` fences) rendered as images too
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
@@ -54,6 +55,21 @@ npm install -g @mermaid-js/mermaid-cli
 If `mmdc` isn't on your `PATH`, diagrams are shown as code blocks with an
 install hint. Use `--mermaid-binary` or `MMDC_PATH` to point at a binary
 somewhere else.
+
+### PlantUML diagrams (optional)
+
+PlantUML support uses the [`plantuml`](https://plantuml.com/download) command
+(it needs Java, and Graphviz for most diagram types other than sequence diagrams):
+
+```bash
+brew install plantuml        # macOS
+sudo apt install plantuml    # Debian/Ubuntu
+```
+
+Fence the diagram with `plantuml` or `puml`. The `@startuml`/`@enduml` lines
+are optional; they're added if missing. If `plantuml` isn't on your `PATH`,
+diagrams are shown as code blocks with an install hint. Use
+`--plantuml-binary` or `PLANTUML_PATH` to point at a binary somewhere else.
 
 ## Terminal support
 
@@ -106,6 +122,8 @@ Pass `--width` to keep a fixed width instead.
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |
 | `--mermaid-binary <PATH>`   | Path to `mmdc` (`MMDC_PATH`)                                  |
+| `--no-plantuml`             | Show PlantUML blocks as code                                  |
+| `--plantuml-binary <PATH>`  | Path to `plantuml` (`PLANTUML_PATH`)                          |
 | `--image-protocol <NAME>`   | `auto`, `kitty`, `iterm2` or `blocks`                         |
 
 Built-in themes: `base16-ocean.dark`, `base16-eighties.dark`,

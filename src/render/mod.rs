@@ -8,6 +8,7 @@ mod markdown;
 mod code;
 mod images;
 mod mermaid;
+mod plantuml;
 mod links;
 
 pub use markdown::render_document;
@@ -56,6 +57,8 @@ pub struct Config {
     pub images: bool,
     pub mermaid: bool,
     pub mermaid_binary: String,
+    pub plantuml: bool,
+    pub plantuml_binary: String,
     pub theme: String,
     pub image_protocol: Option<String>,
     /// When `Some`, images are captured into the store instead of being encoded

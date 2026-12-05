@@ -7,6 +7,7 @@ use crate::render::Config;
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
 use crate::render::mermaid::render_mermaid;
+use crate::render::plantuml::{is_plantuml_lang, render_plantuml};
 use crate::render::links::osc8_link_for;
 
 /// Parse and render a markdown document to an ANSI string.
@@ -146,6 +147,15 @@ fn render_node<'a>(
                         eprintln!("mdcat: mermaid render failed: {e}");
                         output.push_str(&render_code_block(&code, "", config, indent));
                         output.push_str("\x1b[2m[Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli]\x1b[0m\n\n");
+                    }
+                }
+            } else if is_plantuml_lang(&lang) && config.plantuml {
+                match render_plantuml(&code, config) {
+                    Ok(img_str) => output.push_str(&img_str),
+                    Err(e) => {
+                        eprintln!("mdcat: plantuml render failed: {e}");
+                        output.push_str(&render_code_block(&code, "", config, indent));
+                        output.push_str("\x1b[2m[Install plantuml to render PlantUML diagrams: https://plantuml.com/download]\x1b[0m\n\n");
                     }
                 }
             } else {
@@ -974,6 +984,8 @@ mod tests {
             images: false,
             mermaid: false,
             mermaid_binary: String::new(),
+            plantuml: false,
+            plantuml_binary: String::new(),
             theme: String::new(),
             image_protocol: None,
             kitty_store: None,
@@ -1817,5 +1829,24 @@ mod tests {
         let result = render_document(md, None, &test_config(24)).unwrap();
         let lines: Vec<&str> = result.lines().filter(|l| !l.is_empty()).collect();
         assert!(lines[1].starts_with("  ") && !lines[1].starts_with("   "), "{result:?}");
+    }
+
+    #[test]
+    fn plantuml_block_is_code_when_disabled() {
+        let md = "```plantuml\nAlice -> Bob: hi\n```\n";
+        let result = render_document(md, None, &test_config(80)).unwrap();
+        assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
+        assert!(!result.contains("Install plantuml"), "{result:?}");
+    }
+
+    #[test]
+    fn plantuml_falls_back_to_code_with_hint_when_binary_missing() {
+        let mut config = test_config(80);
+        config.plantuml = true;
+        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        let md = "```puml\nAlice -> Bob: hi\n```\n";
+        let result = render_document(md, None, &config).unwrap();
+        assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
+        assert!(result.contains("Install plantuml"), "{result:?}");
     }
 }

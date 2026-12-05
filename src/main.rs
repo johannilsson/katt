@@ -44,6 +44,14 @@ struct Cli {
     #[arg(long, default_value = "mmdc", env = "MMDC_PATH")]
     mermaid_binary: String,
 
+    /// Disable PlantUML diagram rendering
+    #[arg(long)]
+    no_plantuml: bool,
+
+    /// Path to plantuml binary
+    #[arg(long, default_value = "plantuml", env = "PLANTUML_PATH")]
+    plantuml_binary: String,
+
     /// Syntax highlighting theme
     #[arg(long, default_value = "base16-ocean.dark", value_parser = render::parse_theme)]
     theme: String,
@@ -85,6 +93,8 @@ fn main() -> Result<()> {
         images: !cli.no_images,
         mermaid: !cli.no_mermaid,
         mermaid_binary: cli.mermaid_binary.clone(),
+        plantuml: !cli.no_plantuml,
+        plantuml_binary: cli.plantuml_binary.clone(),
         theme: cli.theme.clone(),
         image_protocol: cli.image_protocol.clone(),
         kitty_store: None,
@@ -188,7 +198,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
 
     // The minus pager only handles CSI sequences; Kitty APC and iTerm2 OSC
     // sequences would be stripped or printed as garbage. Disable images and
-    // mermaid diagrams when using the pager so alt text / code blocks are
+    // mermaid/PlantUML diagrams when using the pager so alt text / code blocks are
     // shown instead.
     let graphics_protocol_active = config.images && matches!(
         protocol,
@@ -199,6 +209,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
         render::Config {
             images: false,
             mermaid: false,
+            plantuml: false,
             ..config
         }
     } else {
@@ -309,5 +320,14 @@ mod tests {
         let err = Cli::try_parse_from(["mdcat", "--theme", "solarized"]).err().unwrap();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(err.to_string().contains("available themes"));
+    }
+
+    #[test]
+    fn plantuml_flags() {
+        let cli = Cli::try_parse_from(["mdcat"]).unwrap();
+        assert!(!cli.no_plantuml);
+        let cli = Cli::try_parse_from(["mdcat", "--no-plantuml", "--plantuml-binary", "/opt/puml"]).unwrap();
+        assert!(cli.no_plantuml);
+        assert_eq!(cli.plantuml_binary, "/opt/puml");
     }
 }
