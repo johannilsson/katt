@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use std::process::Command;
 use image::DynamicImage;
 use crate::render::Config;
+use crate::terminal::Background;
 
 /// Fence languages rendered as Mermaid diagrams. Case-insensitive, like
 /// `plantuml::is_plantuml_lang`, so a ` ```Mermaid ` fence is a diagram too.
@@ -42,7 +43,7 @@ pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
             "-i", input_file.path().to_str().unwrap(),
             "-o", output_file.path().to_str().unwrap(),
             "-b", "transparent",
-            "-t", "dark",
+            "-t", mermaid_theme(config.background),
             "-s", "3",
         ])
         .output()
@@ -54,6 +55,15 @@ pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
     }
 
     image::open(output_file.path()).context("failed to load Mermaid PNG output")
+}
+
+/// The mmdc theme for the terminal background: `dark` draws light lines and
+/// text, `default` dark ones.
+fn mermaid_theme(background: Background) -> &'static str {
+    match background {
+        Background::Dark => "dark",
+        Background::Light => "default",
+    }
 }
 
 /// Check if the mmdc binary exists and is executable.
@@ -78,5 +88,11 @@ mod tests {
         assert!(is_mermaid_lang("MERMAID"));
         assert!(!is_mermaid_lang("mermaidjs"));
         assert!(!is_mermaid_lang(""));
+    }
+
+    #[test]
+    fn mermaid_theme_follows_background() {
+        assert_eq!(mermaid_theme(Background::Dark), "dark");
+        assert_eq!(mermaid_theme(Background::Light), "default");
     }
 }

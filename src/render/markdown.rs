@@ -1011,6 +1011,7 @@ mod tests {
             plantuml_binary: String::new(),
             plantuml_server: None,
             theme: String::new(),
+            background: crate::terminal::Background::Dark,
             image_protocol: None,
             kitty_store: None,
             diagram_cache: Default::default(),

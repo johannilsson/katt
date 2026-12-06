@@ -31,6 +31,11 @@ PlantUML source (from code fence)
 - **Default (white) background, no dark theme**: PlantUML PNGs have an opaque
   white background, so they are readable on dark and light terminals alike.
   Dark themes (`-darkmode`, `!theme`) depend on the PlantUML version installed.
+  *Updated 2026-12-06:* with background detection, katt now passes `-darkmode`
+  on dark terminals, keeping an opaque (dark) background. Tested: 1.2023.13 and
+  1.2026.10 render dark with it; 1.2022.7 ignores it and renders white, as
+  before; the newer `--dark-mode` spelling is ignored by 1.2023.13. There is
+  no in-source equivalent, so `--plantuml-server` diagrams stay light.
 - **Non-zero exit = failure**: on a syntax error PlantUML still emits an error
   image but exits non-zero; we show the source as a code block instead.
 - **Graceful degradation**: if `plantuml` is missing or fails, the block is

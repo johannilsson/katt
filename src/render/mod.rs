@@ -65,6 +65,8 @@ pub struct Config {
     /// Base URL of a PlantUML server to render with before trying `plantuml`.
     pub plantuml_server: Option<String>,
     pub theme: String,
+    /// The terminal background; Mermaid diagrams are drawn to match it.
+    pub background: crate::terminal::Background,
     pub image_protocol: Option<String>,
     /// When `Some`, images are captured into the store instead of being encoded
     /// as escape sequences.  Used by the Kitty pager path.

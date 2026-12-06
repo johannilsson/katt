@@ -32,7 +32,8 @@ const addImageSize = out =>
   for (const name of SHOTS) {
     const output = execFileSync(
       katt,
-      ['--width', String(WIDTH), '--image-protocol', 'iterm2', path.join(__dirname, `${name}.md`)],
+      ['--width', String(WIDTH), '--image-protocol', 'iterm2', '--background', 'dark',
+        path.join(__dirname, `${name}.md`)],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     await page.goto('file://' + path.join(__dirname, 'frame.html'));
