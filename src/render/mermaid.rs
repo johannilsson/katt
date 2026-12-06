@@ -3,6 +3,12 @@ use std::process::Command;
 use image::DynamicImage;
 use crate::render::Config;
 
+/// Fence languages rendered as Mermaid diagrams. Case-insensitive, like
+/// `plantuml::is_plantuml_lang`, so a ` ```Mermaid ` fence is a diagram too.
+pub fn is_mermaid_lang(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("mermaid")
+}
+
 /// Render a Mermaid diagram source string to an image.
 /// Requires `mmdc` (mermaid-cli) to be available on PATH.
 pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
@@ -59,4 +65,18 @@ fn which_mmdc(binary: &str) -> Result<()> {
         .filter(|o| o.status.success())
         .map(|_| ())
         .context("mmdc not found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_mermaid_lang_ignores_case() {
+        assert!(is_mermaid_lang("mermaid"));
+        assert!(is_mermaid_lang("Mermaid"));
+        assert!(is_mermaid_lang("MERMAID"));
+        assert!(!is_mermaid_lang("mermaidjs"));
+        assert!(!is_mermaid_lang(""));
+    }
 }
