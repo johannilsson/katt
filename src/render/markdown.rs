@@ -7,7 +7,7 @@ use crate::render::Config;
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
-use crate::render::mermaid::render_mermaid;
+use crate::render::mermaid::{is_mermaid_lang, render_mermaid};
 use crate::render::plantuml::{self, is_plantuml_lang, render_plantuml};
 use crate::render::links::osc8_link_for;
 
@@ -176,7 +176,7 @@ fn render_node<'a>(
             let code = cb.literal.clone();
             drop(data);
 
-            if lang == "mermaid" && config.mermaid {
+            if is_mermaid_lang(&lang) && config.mermaid {
                 output.push_str(&render_diagram(DiagramKind::Mermaid, &code, config, indent));
             } else if is_plantuml_lang(&lang) && config.plantuml {
                 output.push_str(&render_diagram(DiagramKind::PlantUml, &code, config, indent));
@@ -1092,6 +1092,26 @@ mod tests {
         let attrs = render_document("```rust,ignore\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
         assert_eq!(attrs, plain, "got: {attrs:?}");
         assert!(!attrs.contains("rust,ignore"), "got: {attrs:?}");
+    }
+
+    #[test]
+    fn mermaid_fence_language_is_case_insensitive() {
+        // Like `PlantUML`/`puml`, a `Mermaid` fence is a diagram, not a code block.
+        let mut config = test_config(80);
+        config.mermaid = true;
+        config.mermaid_binary = "mdcat-test-missing-mmdc".into();
+        for fence in ["mermaid", "Mermaid", "MERMAID"] {
+            let md = format!("```{fence}\ngraph TD; A-->B\n```\n");
+            let result = render_document(&md, None, &config).unwrap();
+            assert!(result.contains("Install mmdc"), "`{fence}` fence not treated as a diagram: {result:?}");
+        }
+    }
+
+    #[test]
+    fn mermaid_fence_is_a_code_block_with_mermaid_disabled() {
+        let result = render_document("```Mermaid\ngraph TD; A-->B\n```\n", None, &test_config(80)).unwrap();
+        assert!(!result.contains("Install mmdc"));
+        assert!(result.contains("Mermaid"));
     }
 
     #[test]
