@@ -16,6 +16,7 @@ path = "src/main.rs"
 [features]
 default = ["plantuml-server"]
 network-images = ["ureq"]
+annotations = ["folio"]
 # Render PlantUML via a server (--plantuml-server). Only contacts a server
 # when one is configured.
 plantuml-server = ["ureq"]
@@ -59,6 +60,9 @@ tempfile = "3"
 
 # Image decoding
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+# Optional: Folio annotations overlay (the engine that anchors them)
+folio = { git = "https://github.com/johannilsson/folio", rev = "4778a5f0b43e6c3b86443ccba1dad8936eef07f3", optional = true }
 
 # Optional: network image fetching
 ureq = { version = "3", optional = true }

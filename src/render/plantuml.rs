@@ -236,6 +236,10 @@ mod tests {
             theme: String::new(),
             image_protocol: Some("blocks".into()),
             kitty_store: None,
+            #[cfg(feature = "annotations")]
+            annotations: false,
+            #[cfg(feature = "annotations")]
+            overlay: None,
             diagram_cache: Default::default(),
         }
     }

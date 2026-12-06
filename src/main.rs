@@ -63,6 +63,11 @@ struct Cli {
     /// Image rendering protocol override
     #[arg(long, value_name = "PROTOCOL", value_parser = ["auto", "kitty", "iterm2", "sixel", "blocks"])]
     image_protocol: Option<String>,
+
+    /// Show pending Folio annotations (from the file's .folio sidecar) over the text
+    #[cfg(feature = "annotations")]
+    #[arg(long)]
+    annotations: bool,
 }
 
 #[derive(Subcommand)]
@@ -103,6 +108,10 @@ fn main() -> Result<()> {
         theme: cli.theme.clone(),
         image_protocol: cli.image_protocol.clone(),
         kitty_store: None,
+        #[cfg(feature = "annotations")]
+        annotations: cli.annotations,
+        #[cfg(feature = "annotations")]
+        overlay: None,
         diagram_cache: render::DiagramCache::default(),
     };
 
@@ -152,8 +161,13 @@ fn rerender_width(pinned: bool, rendered: u16, terminal: u16, file_changed: bool
 fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinned: bool) -> Result<()> {
     let mut sources = input::collect(files)?;
 
-    // In the pager, keep the view in step with its files.
-    let mut watcher = use_pager.then(|| watch::Watcher::for_sources(&sources)).flatten();
+    // Keep a paged view in step with its files, and with `--annotations`
+    // with Folio's sidecars too.
+    #[cfg(feature = "annotations")]
+    let sidecars = config.annotations;
+    #[cfg(not(feature = "annotations"))]
+    let sidecars = false;
+    let mut watcher = use_pager.then(|| watch::Watcher::for_sources(&sources, sidecars)).flatten();
 
     let protocol = terminal::detect_image_protocol(config.image_protocol.as_deref());
 

@@ -2,7 +2,7 @@ use anyhow::Result;
 use comrak::{Arena, Options, parse_document};
 use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
 use std::path::Path;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 use crate::render::Config;
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
@@ -32,6 +32,10 @@ pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config)
 
     let mut output = String::new();
     render_node(root, &mut output, base_dir, config, 0, false)?;
+    #[cfg(feature = "annotations")]
+    if let Some(overlay) = &config.overlay {
+        output.push_str(&overlay.leftovers(config.width as usize));
+    }
     Ok(output)
 }
 
@@ -86,10 +90,18 @@ fn render_node<'a>(
 
         NodeValue::Heading(NodeHeading { level, .. }) => {
             let level = *level;
+            let sourcepos = data.sourcepos;
             drop(data);
 
+            // Annotations in the heading go back to its colour after a coloured span.
+            let fg = match level {
+                1 => "\x1b[34m",
+                2 => "\x1b[36m",
+                3 => "\x1b[33m",
+                _ => "\x1b[39m",
+            };
             let mut text = String::new();
-            collect_text(node, &mut text);
+            collect_marked_text(node, &mut text, config, fg);
             // Inside a list item, stay within the item's indent like other blocks.
             let width = (config.width as usize).saturating_sub(indent);
             let pad = " ".repeat(indent);
@@ -133,6 +145,7 @@ fn render_node<'a>(
                 _ => {}
             }
             output.push('\n');
+            push_block_notes(sourcepos, output, indent, config);
         }
 
         NodeValue::Paragraph => {
@@ -144,6 +157,10 @@ fn render_node<'a>(
             let prefix = " ".repeat(indent);
             let wrapped = word_wrap(&inline_out, config.width as usize, indent);
             output.push_str(&format!("{prefix}{wrapped}\n"));
+            #[cfg(feature = "annotations")]
+            if let Some(overlay) = &config.overlay {
+                output.push_str(&overlay.take_notes(indent, config.width as usize));
+            }
             if !in_tight_list {
                 output.push('\n');
             }
@@ -244,6 +261,7 @@ fn render_node<'a>(
         }
 
         NodeValue::Table(table) => {
+            let sourcepos = data.sourcepos;
             let alignments = table.alignments.clone();
             drop(data);
             // Render at the width left over after the indent, then indent each line.
@@ -259,6 +277,7 @@ fn render_node<'a>(
                     output.push_str(line);
                 }
             }
+            push_block_notes(sourcepos, output, indent, config);
         }
 
         NodeValue::FootnoteDefinition(def) => {
@@ -299,6 +318,26 @@ fn render_node<'a>(
     Ok(())
 }
 
+/// The notes of the annotations in a heading or table, right under it.
+#[cfg(feature = "annotations")]
+fn push_block_notes(sourcepos: comrak::nodes::Sourcepos, output: &mut String, indent: usize, config: &Config) {
+    let Some(overlay) = &config.overlay else { return };
+    let Some((start, end)) = overlay.byte_range(sourcepos) else { return };
+    overlay.claim_block(start, end);
+    let notes = overlay.take_notes(indent, config.width as usize);
+    if notes.is_empty() {
+        return;
+    }
+    // The notes end with their own blank line; keep one, not two.
+    if output.ends_with("\n\n") {
+        output.pop();
+    }
+    output.push_str(&notes);
+}
+
+#[cfg(not(feature = "annotations"))]
+fn push_block_notes(_: comrak::nodes::Sourcepos, _: &mut String, _: usize, _: &Config) {}
+
 fn render_inline<'a>(
     node: &'a AstNode<'a>,
     output: &mut String,
@@ -309,6 +348,13 @@ fn render_inline<'a>(
 
     match &data.value {
         NodeValue::Text(text) => {
+            #[cfg(feature = "annotations")]
+            if let Some(overlay) = &config.overlay {
+                if let Some((start, end)) = overlay.byte_range(data.sourcepos) {
+                    output.push_str(&overlay.style_text(text, start, end, crate::render::annotations::DEFAULT_FG));
+                    return Ok(());
+                }
+            }
             output.push_str(text);
             drop(data);
         }
@@ -532,7 +578,7 @@ fn render_table<'a>(
         let mut cells: Vec<String> = Vec::new();
         for cell in row.children() {
             let mut cell_text = String::new();
-            collect_text(cell, &mut cell_text);
+            collect_marked_text(cell, &mut cell_text, config, "\x1b[39m");
             cells.push(cell_text);
         }
         rows.push(cells);
@@ -646,8 +692,9 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     for word in text.split_whitespace() {
         let mut word = word;
         let mut w = display_width(word);
-        // Break words that can never fit on a line of their own.
-        while w > width {
+        // Break words that can never fit on a line of their own (not ones with
+        // escape sequences: cutting through one would corrupt the output).
+        while w > width && !word.contains('\x1b') {
             if current_w > 0 {
                 lines.push(std::mem::take(&mut current));
                 current_w = 0;
@@ -729,6 +776,34 @@ fn render_stacked_table(rows: &[Vec<String>], output: &mut String, width: usize,
         }
         output.push('\n');
     }
+}
+
+/// `collect_text`, with the Folio annotations in it drawn into the text
+/// (`fg` is the colour to go back to after a coloured span).
+#[allow(unused_variables)]
+fn collect_marked_text<'a>(node: &'a AstNode<'a>, output: &mut String, config: &Config, fg: &str) {
+    #[cfg(feature = "annotations")]
+    if let Some(overlay) = &config.overlay {
+        let data = node.data.borrow();
+        match &data.value {
+            NodeValue::Text(text) => match overlay.byte_range(data.sourcepos) {
+                Some((start, end)) => output.push_str(&overlay.style_text(text, start, end, fg)),
+                None => output.push_str(text),
+            },
+            NodeValue::Code(_) | NodeValue::SoftBreak | NodeValue::LineBreak => {
+                drop(data);
+                collect_text(node, output);
+            }
+            _ => {
+                drop(data);
+                for child in node.children() {
+                    collect_marked_text(child, output, config, fg);
+                }
+            }
+        }
+        return;
+    }
+    collect_text(node, output);
 }
 
 /// Collect all plain text from a node and its children.
@@ -860,9 +935,10 @@ fn sanitize_control_chars(s: &str) -> String {
         .collect()
 }
 
-/// Terminal display width of plain text (wide CJK characters take two columns).
+/// Terminal display width of `s`: wide CJK characters take two columns, and
+/// escape sequences (such as the colours of a marked annotation) take none.
 fn display_width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+    visible_len(s)
 }
 
 /// Pad `s` with spaces on the right up to `width` display columns.
@@ -1012,6 +1088,10 @@ mod tests {
             theme: String::new(),
             image_protocol: None,
             kitty_store: None,
+            #[cfg(feature = "annotations")]
+            annotations: false,
+            #[cfg(feature = "annotations")]
+            overlay: None,
             diagram_cache: Default::default(),
         }
     }

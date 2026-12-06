@@ -42,6 +42,9 @@ To load images from `http(s)://` URLs, enable the `network-images` feature:
 
 ```bash
 cargo install --path . --features network-images
+
+# With Folio annotations (--annotations)
+cargo install --path . --features annotations
 ```
 
 ### Mermaid diagrams (optional)
@@ -105,6 +108,17 @@ mdcat detects your terminal and picks an image protocol automatically:
 
 Override detection with `--image-protocol kitty|iterm2|blocks`, or turn
 images off with `--no-images`.
+
+## Folio annotations
+
+Built with the `annotations` feature, `mdcat --annotations FILE.md` shows the pending
+annotations from the file's [Folio](https://github.com/johannilsson/folio) sidecar
+(`.folio/…`) over the text: the changes drawn in place and numbered, each comment and its
+replies under the paragraph, heading or table it belongs to. It only reads the sidecar;
+accept and reject them with `folio` or the Folio app.
+
+In the pager the sidecar is followed too: when it changes, mdcat re-renders, so new
+comments and edits show up without restarting.
 
 ## Paging
 
