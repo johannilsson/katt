@@ -729,9 +729,9 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "comrak",
+ "crossterm",
  "flate2",
  "image",
- "kitty-pager",
  "libc",
  "minus",
  "resvg",
@@ -740,16 +740,6 @@ dependencies = [
  "terminal_size",
  "unicode-width",
  "ureq",
-]
-
-[[package]]
-name = "kitty-pager"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "crossterm",
- "libc",
 ]
 
 [[package]]
