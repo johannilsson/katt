@@ -1,0 +1,104 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="node_modules/@xterm/xterm/css/xterm.css">
+<!--
+  One frame of the agent demo: an agent pane next to (or above, on mobile) a
+  terminal pane running katt. The canvas renderer doesn't honour
+  deviceScaleFactor, so everything is sized for the final video pixels.
+-->
+<style>
+  @font-face { font-family: "JetBrains Mono"; font-weight: 400;
+    src: url(node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2); }
+  @font-face { font-family: "JetBrains Mono"; font-weight: 700;
+    src: url(node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-700-normal.woff2); }
+  /* Colours (--bg, --bar, --line, --ink, --muted, --you, --agent, --add, --del)
+     come from the theme in make.js. */
+  :root { --font: 22px; --pad: 28px; --bar-h: 64px; }
+  html, body { margin: 0; background: var(--bg); }
+  #stage { display: grid; grid-template-columns: 42fr 58fr; overflow: hidden;
+           font-family: "JetBrains Mono", monospace; font-variant-ligatures: none; color: var(--ink); }
+  .mobile #stage { grid-template-columns: 1fr; grid-template-rows: 40fr 60fr; }
+  .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .pane + .pane { border-left: 2px solid var(--line); }
+  .mobile .pane + .pane { border-left: 0; border-top: 2px solid var(--line); }
+  .bar { height: var(--bar-h); flex: none; display: flex; align-items: center; justify-content: space-between;
+         padding: 0 var(--pad); background: var(--bar); border-bottom: 2px solid var(--line); font-size: var(--font); }
+  .bar small { color: var(--muted); font-size: .82em; }
+  #agent { padding: calc(var(--pad) * 1.1) var(--pad); font-size: var(--font); line-height: 1.5; }
+  #agent .who { font-size: .82em; margin-top: 1.1em; }
+  #agent .who:first-child { margin-top: 0; }
+  #agent .you { color: var(--you); }
+  #agent .agent { color: var(--agent); }
+  #agent .file { color: var(--muted); margin-top: 1.1em; }
+  #agent .add { color: var(--add); }
+  #agent .del { color: var(--del); }
+  #agent .ok { color: var(--add); margin-top: 1em; }
+  #agent p { margin: .15em 0 0; white-space: pre-wrap; }
+  .cursor { display: inline-block; width: .6em; height: 1.1em; vertical-align: -.2em; background: var(--ink); }
+  #terms { position: relative; flex: 1; padding: calc(var(--pad) * 1.1) var(--pad) 0; }
+  .term { position: absolute; visibility: hidden; }
+  .term.on { visibility: visible; }
+  .xterm-viewport { overflow: hidden !important; background: var(--bg) !important; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <section class="pane">
+    <div class="bar"><span>agent</span><small>illustrative session</small></div>
+    <div id="agent"></div>
+  </section>
+  <section class="pane">
+    <div class="bar"><span>katt --pager cat-plan.md</span><small>Terminal</small></div>
+    <div id="terms"></div>
+  </section>
+</div>
+<script src="node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="node_modules/@xterm/addon-canvas/lib/addon-canvas.js"></script>
+<script src="node_modules/@xterm/addon-image/lib/addon-image.js"></script>
+<script>
+const terms = [];
+
+// Sizes the stage and writes each version of katt's output into its own
+// terminal, so a frame only has to choose which one is visible.
+window.setup = ({ layout, width, height, font, pad, barHeight, cols, outputs, colours, terminal }) => {
+  document.body.className = layout;
+  const root = document.documentElement.style;
+  root.setProperty('--font', `${font}px`);
+  root.setProperty('--pad', `${pad}px`);
+  root.setProperty('--bar-h', `${barHeight}px`);
+  for (const [name, value] of Object.entries(colours)) root.setProperty(`--${name}`, value);
+  Object.assign(document.getElementById('stage').style, { width: `${width}px`, height: `${height}px` });
+  return Promise.all(outputs.map(data => new Promise(resolve => {
+    const el = document.createElement('div');
+    el.className = 'term';
+    document.getElementById('terms').append(el);
+    const term = new Terminal({
+      cols, rows: 60, convertEol: true, allowProposedApi: true,
+      fontFamily: '"JetBrains Mono", monospace', fontSize: font, lineHeight: 1.1,
+      theme: { background: colours.bg, foreground: colours.ink, cursor: colours.bg, ...terminal },
+    });
+    term.open(el);
+    // The image addon only draws with the canvas (or WebGL) renderer.
+    term.loadAddon(new CanvasAddon.CanvasAddon());
+    term.loadAddon(new ImageAddon.ImageAddon());
+    terms.push(el);
+    term.write(data, () => setTimeout(resolve, 400));
+  })));
+};
+
+const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+// Draws one frame: `lines` is the agent pane, `doc` the katt output to show.
+window.frame = ({ lines, doc }) => {
+  document.getElementById('agent').innerHTML = lines.map(({ kind, text, cursor }) => {
+    const body = esc(text) + (cursor ? '<span class="cursor"></span>' : '');
+    if (kind === 'you' || kind === 'agent') return `<div class="who ${kind}">${kind}</div><p>${body}</p>`;
+    return `<p class="${kind}">${body}</p>`;
+  }).join('');
+  terms.forEach((el, i) => el.classList.toggle('on', i === doc));
+};
+</script>
+</body>
+</html>
