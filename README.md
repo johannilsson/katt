@@ -112,6 +112,13 @@ katt detects your terminal and picks an image protocol automatically:
 Override detection with `--image-protocol kitty|iterm2|blocks`, or turn
 images off with `--no-images`.
 
+katt also asks the terminal for its background colour (falling back to
+`$COLORFGBG`, then dark). Diagrams and code follow it: on a dark background,
+Mermaid uses mermaid-cli's dark theme and PlantUML its dark mode (PlantUML
+1.2023.13 or later; diagrams from `--plantuml-server` stay light); on a light
+background, both draw light and code is highlighted with `base16-ocean.light`.
+Override with `--background dark|light`.
+
 ## Paging
 
 Pass `--pager` to scroll through long documents.
@@ -139,7 +146,8 @@ Pass `--width` to keep a fixed width instead.
 |-----------------------------|---------------------------------------------------------------|
 | `--pager`                   | Page the output                                               |
 | `--width <N>`               | Wrap at `N` columns instead of `$COLUMNS` or the detected width (the pager then stops following resizes) |
-| `--theme <NAME>`            | Syntax highlighting theme (default `base16-ocean.dark`)       |
+| `--theme <NAME>`            | Syntax highlighting theme (default `base16-ocean.dark`, or `base16-ocean.light` on a light background) |
+| `--background <BG>`         | `auto`, `dark` or `light`: the terminal background diagrams and code are coloured for |
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |
 | `--mermaid-binary <PATH>`   | Path to `mmdc` (`MMDC_PATH`)                                  |

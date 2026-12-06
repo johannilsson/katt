@@ -57,9 +57,13 @@ struct Cli {
     #[arg(long, value_name = "URL", env = "PLANTUML_SERVER")]
     plantuml_server: Option<String>,
 
-    /// Syntax highlighting theme
-    #[arg(long, default_value = "base16-ocean.dark", value_parser = render::parse_theme)]
-    theme: String,
+    /// Syntax highlighting theme [default: base16-ocean.dark, or base16-ocean.light on a light background]
+    #[arg(long, value_parser = render::parse_theme)]
+    theme: Option<String>,
+
+    /// Terminal background, for diagram and code colours (auto asks the terminal)
+    #[arg(long, value_name = "BACKGROUND", value_parser = ["auto", "dark", "light"])]
+    background: Option<String>,
 
     /// Image rendering protocol override
     #[arg(long, value_name = "PROTOCOL", value_parser = ["auto", "kitty", "iterm2", "sixel", "blocks"])]
@@ -81,6 +85,7 @@ enum Commands {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let background = terminal::detect_background(cli.background.as_deref());
 
     let config = render::Config {
         width: resolve_width(
@@ -94,7 +99,8 @@ fn main() -> Result<()> {
         plantuml: !cli.no_plantuml,
         plantuml_binary: cli.plantuml_binary.clone(),
         plantuml_server: cli.plantuml_server.clone().filter(|s| !s.is_empty()),
-        theme: cli.theme.clone(),
+        theme: cli.theme.clone().unwrap_or_else(|| default_theme(background).to_string()),
+        background,
         image_protocol: cli.image_protocol.clone(),
         kitty_store: None,
         diagram_cache: render::DiagramCache::default(),
@@ -118,6 +124,15 @@ fn main() -> Result<()> {
             let files = cli.files.clone();
             run(files, config, pager_forced, width_pinned)
         }
+    }
+}
+
+/// The syntax highlighting theme used when `--theme` isn't given: one whose
+/// colours read on the terminal's background.
+fn default_theme(background: terminal::Background) -> &'static str {
+    match background {
+        terminal::Background::Dark => "base16-ocean.dark",
+        terminal::Background::Light => "base16-ocean.light",
     }
 }
 
@@ -314,12 +329,29 @@ mod tests {
     #[test]
     fn theme_flag_defaults_and_validates() {
         let cli = Cli::try_parse_from(["katt"]).unwrap();
-        assert_eq!(cli.theme, "base16-ocean.dark");
+        assert_eq!(cli.theme, None);
         let cli = Cli::try_parse_from(["katt", "--theme", "Solarized (dark)"]).unwrap();
-        assert_eq!(cli.theme, "Solarized (dark)");
+        assert_eq!(cli.theme.as_deref(), Some("Solarized (dark)"));
         let err = Cli::try_parse_from(["katt", "--theme", "solarized"]).err().unwrap();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(err.to_string().contains("available themes"));
+    }
+
+    #[test]
+    fn default_theme_follows_background() {
+        assert_eq!(default_theme(terminal::Background::Dark), "base16-ocean.dark");
+        assert_eq!(default_theme(terminal::Background::Light), "base16-ocean.light");
+        assert!(render::parse_theme(default_theme(terminal::Background::Light)).is_ok());
+    }
+
+    #[test]
+    fn background_flag_accepts_auto_dark_and_light() {
+        assert_eq!(Cli::try_parse_from(["katt"]).unwrap().background, None);
+        for value in ["auto", "dark", "light"] {
+            let cli = Cli::try_parse_from(["katt", "--background", value]).unwrap();
+            assert_eq!(cli.background.as_deref(), Some(value));
+        }
+        assert!(Cli::try_parse_from(["katt", "--background", "grey"]).is_err());
     }
 
     #[test]

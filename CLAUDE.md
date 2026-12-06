@@ -49,7 +49,7 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 - `diagrams.rs` — `DiagramCache` (source → image or error, shared by every clone of `Config`, so pager re-renders don't re-run `mmdc`/`plantuml`) and `display_diagram()` (natural-size display).
 - `links.rs` — OSC 8 hyperlink escape sequences
 
-**`src/terminal.rs`** — Terminal width/height detection, TTY check, and image protocol detection. Protocol priority: Kitty (`$TERM=xterm-kitty`) → iTerm2/WezTerm (`$TERM_PROGRAM`) → Unicode blocks fallback. Overridable via `--image-protocol`.
+**`src/terminal.rs`** — Terminal width/height detection, TTY check, background detection (OSC 11 query, then `$COLORFGBG`, then dark; `--background` overrides), and image protocol detection. Protocol priority: Kitty (`$TERM=xterm-kitty`) → iTerm2/WezTerm (`$TERM_PROGRAM`) → Unicode blocks fallback. Overridable via `--image-protocol`.
 
 **`src/kitty_pager/`** — katt's own fullscreen pager for Kitty/Ghostty: keeps images in place while scrolling via the Kitty graphics protocol (crossterm event loop). Used instead of `minus` when the Kitty protocol is active. See `docs/kitty-pager.md`.
 
@@ -65,8 +65,9 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 ## Key design decisions
 
 - **Embedded pager**: `minus` is used instead of spawning `less -R` so that terminal graphics escape sequences survive pagination intact (see ADR-0001).
-- **Mermaid**: Shelled out to `mmdc` (Node.js mermaid-cli). The pipeline is: source → temp `.mmd` → `mmdc` → SVG → `resvg` rasterize → `viuer` display (see ADR-0002). Graceful degradation if `mmdc` is absent.
-- **PlantUML**: Shelled out to the `plantuml` CLI, piped via stdin/stdout, PNG at `-Sdpi=192`, one batched JVM per document (see ADR-0004). `--no-plantuml` / `--plantuml-binary` (`PLANTUML_PATH`).
+- **Mermaid**: Shelled out to `mmdc` (Node.js mermaid-cli). The pipeline is: source → temp `.mmd` → `mmdc` → SVG → `resvg` rasterize → `viuer` display (see ADR-0002). Graceful degradation if `mmdc` is absent. The mmdc theme follows the terminal background (`dark`, or `default` on light).
+- **Background**: Detected once at startup, before any pager owns the terminal. It picks the Mermaid theme and the default `--theme` (`base16-ocean.dark` / `base16-ocean.light`); an explicit `--theme` always wins.
+- **PlantUML**: Shelled out to the `plantuml` CLI, piped via stdin/stdout, PNG at `-Sdpi=192`, one batched JVM per document (see ADR-0004). `-darkmode` on dark terminals (older PlantUML ignores it); server-rendered diagrams stay light, as dark mode is CLI-only. `--no-plantuml` / `--plantuml-binary` (`PLANTUML_PATH`).
 - **Diagram cache**: Rendered mermaid/PlantUML diagrams (and failures) are cached by source in `Config::diagram_cache`, so resizes and file reloads only render new or edited diagrams.
 - **PlantUML server**: Opt-in via `--plantuml-server` / `PLANTUML_SERVER`, never a default URL (diagrams would leave the machine). katt doesn't start or manage the server (see ADR-0005).
 - **Network images**: Behind the `network-images` feature flag (enables `ureq`). Off by default.
