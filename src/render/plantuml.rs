@@ -16,7 +16,7 @@ use crate::render::plantuml_server::{self, ServerError};
 const BASE_ARGS: [&str; 5] = ["-tpng", "-pipe", "-charset", "UTF-8", "-Sdpi=192"];
 
 /// Line PlantUML prints after each diagram in batch mode (`-pipedelimitor`).
-const DELIMITER: &str = "--mdcat-plantuml-diagram-end-7f3a9c--";
+const DELIMITER: &str = "--katt-plantuml-diagram-end-7f3a9c--";
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -73,7 +73,7 @@ pub fn prerender(sources: &[String], config: &Config) {
             Some(result) => {
                 let result = result.map(Rc::new).map_err(|e| format!("plantuml server: {e}"));
                 if let Err(e) = &result {
-                    eprintln!("mdcat: plantuml render failed: {e}");
+                    eprintln!("katt: plantuml render failed: {e}");
                 }
                 cache.insert(DiagramKind::PlantUml, source, result);
                 false
@@ -98,7 +98,7 @@ pub fn prerender(sources: &[String], config: &Config) {
     };
     for (source, result) in pending.iter().zip(results) {
         if let Err(e) = &result {
-            eprintln!("mdcat: plantuml render failed: {e}");
+            eprintln!("katt: plantuml render failed: {e}");
         }
         cache.insert(DiagramKind::PlantUml, source, result);
     }
@@ -118,7 +118,7 @@ fn render_on_server(source: &str, config: &Config) -> Option<std::result::Result
         Ok(img) => Some(Ok(img)),
         Err(ServerError::Diagram(e)) => Some(Err(e)),
         Err(ServerError::Unavailable(e)) => {
-            eprintln!("mdcat: plantuml server {server} unavailable ({e}); using local plantuml");
+            eprintln!("katt: plantuml server {server} unavailable ({e}); using local plantuml");
             cache.set_plantuml_server_down();
             None
         }
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn missing_binary_is_an_error() {
-        let config = test_config("mdcat-no-such-plantuml-binary");
+        let config = test_config("katt-no-such-plantuml-binary");
         let err = render_plantuml("Alice -> Bob", &config).unwrap_err();
         assert!(err.to_string().contains("not found"));
     }
@@ -359,7 +359,7 @@ mod tests {
         // One diagram gains nothing from batching; it must not be cached here
         // (the binary doesn't exist, so a batch attempt would cache nothing anyway,
         // but this checks the early return without needing a binary).
-        let config = test_config("mdcat-no-such-plantuml-binary");
+        let config = test_config("katt-no-such-plantuml-binary");
         prerender(&["A -> B".to_string()], &config);
         assert!(!config.diagram_cache.contains(DiagramKind::PlantUml, "A -> B"));
     }
@@ -431,7 +431,7 @@ mod tests {
                 http_response("200 OK", &[], &png(3)),
                 http_response("200 OK", &[], &png(5)),
             ]);
-            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            let config = server_config(&base, "katt-no-such-plantuml-binary");
             prerender(&["A -> B".into(), "C -> D".into()], &config);
             assert_eq!(handle.join().unwrap().len(), 2);
             let get = |s: &str| {
@@ -449,7 +449,7 @@ mod tests {
                 &["X-PlantUML-Diagram-Error: Syntax Error?"],
                 b"",
             )]);
-            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            let config = server_config(&base, "katt-no-such-plantuml-binary");
             let err = render_plantuml("oops", &config).unwrap_err();
             assert_eq!(err.to_string(), "plantuml server: Syntax Error?");
             assert!(!config.diagram_cache.plantuml_server_down());

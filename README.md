@@ -1,14 +1,14 @@
-# mdcat
+# katt
 
 `cat` for Markdown. Render formatted Markdown in the terminal, with syntax
 highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 
-![mdcat rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](docs/screenshots/formatting.png)
+![katt rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](docs/screenshots/formatting.png)
 
 ```bash
-mdcat README.md
-cat notes.md | mdcat
-mdcat --pager long-doc.md
+katt README.md
+cat notes.md | katt
+katt --pager long-doc.md
 ```
 
 ## Features
@@ -26,15 +26,15 @@ mdcat --pager long-doc.md
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
-![mdcat rendering a Mermaid flowchart inline in the terminal](docs/screenshots/mermaid.png)
+![katt rendering a Mermaid flowchart inline in the terminal](docs/screenshots/mermaid.png)
 
 ## Install
 
-mdcat is not on crates.io yet. Build it from source with a recent Rust toolchain:
+katt is not on crates.io yet. Build it from source with a recent Rust toolchain:
 
 ```bash
-git clone https://github.com/johannilsson/mdcat
-cd mdcat
+git clone https://github.com/johannilsson/katt
+cd katt
 cargo install --path .
 ```
 
@@ -78,24 +78,24 @@ file only renders new or changed diagrams.
 #### Using a PlantUML server
 
 Each `plantuml` run starts a JVM (about a second). If you render PlantUML
-often, keep a server running and point mdcat at it:
+often, keep a server running and point katt at it:
 
 ```bash
 plantuml -picoweb:8080 &                                    # built-in server
 docker run -d -p 8080:8080 plantuml/plantuml-server:jetty   # or the official image
 
-mdcat --plantuml-server http://localhost:8080 doc.md        # or set PLANTUML_SERVER
+katt --plantuml-server http://localhost:8080 doc.md        # or set PLANTUML_SERVER
 ```
 
-If the server can't be reached, mdcat falls back to the local `plantuml`.
-mdcat only contacts a server you configure. A public server such as
+If the server can't be reached, katt falls back to the local `plantuml`.
+katt only contacts a server you configure. A public server such as
 `https://www.plantuml.com/plantuml` works too, but it receives your diagrams'
 contents. Server support is a default Cargo feature (`plantuml-server`);
 build with `--no-default-features` to leave it, and its HTTP client, out.
 
 ## Terminal support
 
-mdcat detects your terminal and picks an image protocol automatically:
+katt detects your terminal and picks an image protocol automatically:
 
 | Terminal         | Images                      | Pager                          |
 |------------------|-----------------------------|--------------------------------|
@@ -108,25 +108,18 @@ images off with `--no-images`.
 
 ## Paging
 
-Pass `--pager` to scroll through long documents. You can also symlink
-`mdless` to `mdcat`, and pager mode turns on automatically when invoked under
-that name:
+Pass `--pager` to scroll through long documents.
 
-```bash
-ln -s "$(which mdcat)" ~/.local/bin/mdless
-mdless README.md
-```
-
-In Kitty and Ghostty, mdcat uses its own pager
+In Kitty and Ghostty, katt uses its own pager
 ([`kitty-pager`](kitty-pager/README.md)), which keeps images and diagrams in
 place as you scroll. Keys: `j`/`k` or arrows to scroll, `Ctrl-D`/`Ctrl-B` for
 half pages, `PgDn`/`PgUp`, `g`/`G` for top and bottom, and `q` to quit.
 
-In other terminals, mdcat uses the [minus](https://github.com/arijit79/minus)
+In other terminals, katt uses the [minus](https://github.com/arijit79/minus)
 pager, which supports `/` search. Graphics escape sequences don't survive
 that pager, so images and diagrams fall back to their alt text or source.
 
-Either pager follows the files you are reading: when one changes on disk, mdcat
+Either pager follows the files you are reading: when one changes on disk, katt
 re-renders and keeps your scroll position. Input piped through stdin isn't
 watched.
 
@@ -153,7 +146,7 @@ Built-in themes: `base16-ocean.dark`, `base16-eighties.dark`,
 `base16-mocha.dark`, `base16-ocean.light`, `InspiredGitHub`,
 `Solarized (dark)` and `Solarized (light)`.
 
-Run `mdcat --help` for the full list.
+Run `katt --help` for the full list.
 
 ## Development
 
@@ -167,7 +160,7 @@ cargo run -- test.md
 Design decisions are recorded in [`docs/adr`](docs/adr).
 
 The screenshots are generated from the Markdown in
-[`docs/screenshots`](docs/screenshots) by replaying mdcat's output in
+[`docs/screenshots`](docs/screenshots) by replaying katt's output in
 xterm.js inside headless Chromium. To regenerate them (needs Node and `mmdc`):
 
 ```bash

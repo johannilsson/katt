@@ -14,7 +14,7 @@ pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
 
     // Write source to temp file
     let input_file = tempfile::Builder::new()
-        .prefix("mdcat-mermaid-")
+        .prefix("katt-mermaid-")
         .suffix(".mmd")
         .tempfile()
         .context("failed to create temp file for Mermaid input")?;
@@ -25,7 +25,7 @@ pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
     // Create temp file for PNG output — mmdc uses Chromium to render, which
     // handles fonts correctly. This avoids resvg font issues with SVG output.
     let output_file = tempfile::Builder::new()
-        .prefix("mdcat-mermaid-")
+        .prefix("katt-mermaid-")
         .suffix(".png")
         .tempfile()
         .context("failed to create temp file for Mermaid output")?;

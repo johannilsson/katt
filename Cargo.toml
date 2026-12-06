@@ -3,14 +3,14 @@ members = ["kitty-pager"]
 resolver = "2"
 
 [package]
-name = "mdcat"
+name = "katt"
 version = "0.1.0"
 edition = "2021"
 description = "Cat for markdown - render formatted markdown with images and diagrams in the terminal"
 license = "MIT"
 
 [[bin]]
-name = "mdcat"
+name = "katt"
 path = "src/main.rs"
 
 [features]

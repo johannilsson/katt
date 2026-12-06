@@ -13,7 +13,7 @@ use anyhow::Result;
 pub fn show_live(content: String, mut refresh: impl FnMut() -> Option<String>) -> Result<()> {
     let pager = minus::Pager::new();
     pager.set_text(content)?;
-    pager.set_prompt("mdcat")?;
+    pager.set_prompt("katt")?;
 
     std::thread::scope(|scope| {
         let paging = scope.spawn({

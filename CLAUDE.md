@@ -30,7 +30,7 @@ cargo test
 
 ## Architecture
 
-`mdcat` is a terminal markdown renderer. The data flow is:
+`katt` is a terminal markdown renderer. The data flow is:
 
 ```
 files/stdin → input::collect() → [Source] → render::render_all() → ANSI string → pager or stdout
@@ -53,7 +53,7 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 **`src/pager.rs`** — Wraps `minus::page_all()`. The embedded pager (rather than spawning `less`) is critical: it preserves terminal graphics escape sequences (Kitty/iTerm2 protocols) that external pagers would strip.
 
-**`src/main.rs`** — CLI parsing via `clap` (derive API). Pager activation logic: `--pager` flag, `--no-pager` flag, invoked-as-`mdless` detection, or auto (TTY + content exceeds terminal height).
+**`src/main.rs`** — CLI parsing via `clap` (derive API). Pager activation logic: `--pager` flag, `--no-pager` flag, or auto (TTY + content exceeds terminal height).
 
 ## Development guidelines
 
@@ -66,7 +66,6 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 - **Mermaid**: Shelled out to `mmdc` (Node.js mermaid-cli). The pipeline is: source → temp `.mmd` → `mmdc` → SVG → `resvg` rasterize → `viuer` display (see ADR-0002). Graceful degradation if `mmdc` is absent.
 - **PlantUML**: Shelled out to the `plantuml` CLI, piped via stdin/stdout, PNG at `-Sdpi=192`, one batched JVM per document (see ADR-0004). `--no-plantuml` / `--plantuml-binary` (`PLANTUML_PATH`).
 - **Diagram cache**: Rendered mermaid/PlantUML diagrams (and failures) are cached by source in `Config::diagram_cache`, so resizes and file reloads only render new or edited diagrams.
-- **PlantUML server**: Opt-in via `--plantuml-server` / `PLANTUML_SERVER`, never a default URL (diagrams would leave the machine). mdcat doesn't start or manage the server (see ADR-0005).
+- **PlantUML server**: Opt-in via `--plantuml-server` / `PLANTUML_SERVER`, never a default URL (diagrams would leave the machine). katt doesn't start or manage the server (see ADR-0005).
 - **Network images**: Behind the `network-images` feature flag (enables `ureq`). Off by default.
-- **`mdless` symlink**: Symlinking `mdless → mdcat` auto-enables pager mode, following the `vim`/`view` convention.
 - **viuer side-effect**: Image rendering bypasses the string-building pipeline — viuer writes directly to stdout. The ANSI output string and viuer output are interleaved on stdout, which means rendering order matters.

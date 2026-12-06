@@ -383,7 +383,7 @@ fn render_inline<'a>(
                 match render_image(&url, &alt, base_dir, config) {
                     Ok(img_str) => output.push_str(&img_str),
                     Err(e) => {
-                        eprintln!("mdcat: image render failed ({url}): {e}");
+                        eprintln!("katt: image render failed ({url}): {e}");
                         output.push_str(&format!("\x1b[2m[image: {placeholder}]\x1b[0m"));
                     }
                 }
@@ -1867,7 +1867,7 @@ mod tests {
     fn plantuml_falls_back_to_code_with_hint_when_binary_missing() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         let md = "```puml\nAlice -> Bob: hi\n```\n";
         let result = render_document(md, None, &config).unwrap();
         assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
@@ -1878,7 +1878,7 @@ mod tests {
     fn cached_plantuml_diagram_is_shown_without_running_plantuml() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         config.image_protocol = Some("blocks".into());
         let img = image::DynamicImage::new_rgba8(4, 4);
         config.diagram_cache.insert(DiagramKind::PlantUml, "A -> B\n", Ok(std::rc::Rc::new(img)));
@@ -1891,7 +1891,7 @@ mod tests {
     fn failed_diagram_is_cached_across_renders() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         let md = "```puml\nA -> B\n```\n";
         render_document(md, None, &config).unwrap();
         assert!(config.diagram_cache.contains(DiagramKind::PlantUml, "A -> B\n"));
