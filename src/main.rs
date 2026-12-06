@@ -12,10 +12,10 @@ mod watch;
 
 #[derive(Parser)]
 #[command(
-    name = "mdcat",
+    name = "katt",
     about = "Cat for markdown - render formatted markdown in the terminal",
     version,
-    after_help = "When invoked as 'mdless', pager mode is enabled automatically.\n\nExamples:\n  mdcat README.md\n  mdcat --pager README.md\n  cat README.md | mdcat"
+    after_help = "Examples:\n  katt README.md\n  katt --pager README.md\n  cat README.md | katt"
 )]
 struct Cli {
     /// Files to render (reads from stdin if omitted)
@@ -81,13 +81,6 @@ enum Commands {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // Detect if invoked as "mdless" -> enable pager mode
-    let invoked_as_mdless = std::env::args()
-        .next()
-        .and_then(|a| PathBuf::from(a).file_name().map(|n| n.to_string_lossy().into_owned()))
-        .map(|name| name == "mdless")
-        .unwrap_or(false);
-
     let config = render::Config {
         width: resolve_width(
             cli.width,
@@ -106,7 +99,7 @@ fn main() -> Result<()> {
         diagram_cache: render::DiagramCache::default(),
     };
 
-    let pager_forced = cli.pager || invoked_as_mdless;
+    let pager_forced = cli.pager;
     // An explicit --width pins the layout; otherwise the pager follows the
     // terminal as it is resized.
     let width_pinned = cli.width.is_some();
@@ -311,32 +304,32 @@ mod tests {
 
     #[test]
     fn width_flag_rejects_zero_and_garbage() {
-        assert!(Cli::try_parse_from(["mdcat", "--width", "0"]).is_err());
-        assert!(Cli::try_parse_from(["mdcat", "--width", "abc"]).is_err());
-        let cli = Cli::try_parse_from(["mdcat", "--width", "40"]).unwrap();
+        assert!(Cli::try_parse_from(["katt", "--width", "0"]).is_err());
+        assert!(Cli::try_parse_from(["katt", "--width", "abc"]).is_err());
+        let cli = Cli::try_parse_from(["katt", "--width", "40"]).unwrap();
         assert_eq!(cli.width, Some(40));
     }
 
     #[test]
     fn theme_flag_defaults_and_validates() {
-        let cli = Cli::try_parse_from(["mdcat"]).unwrap();
+        let cli = Cli::try_parse_from(["katt"]).unwrap();
         assert_eq!(cli.theme, "base16-ocean.dark");
-        let cli = Cli::try_parse_from(["mdcat", "--theme", "Solarized (dark)"]).unwrap();
+        let cli = Cli::try_parse_from(["katt", "--theme", "Solarized (dark)"]).unwrap();
         assert_eq!(cli.theme, "Solarized (dark)");
-        let err = Cli::try_parse_from(["mdcat", "--theme", "solarized"]).err().unwrap();
+        let err = Cli::try_parse_from(["katt", "--theme", "solarized"]).err().unwrap();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(err.to_string().contains("available themes"));
     }
 
     #[test]
     fn plantuml_flags() {
-        let cli = Cli::try_parse_from(["mdcat"]).unwrap();
+        let cli = Cli::try_parse_from(["katt"]).unwrap();
         assert!(!cli.no_plantuml);
-        let cli = Cli::try_parse_from(["mdcat", "--no-plantuml", "--plantuml-binary", "/opt/puml"]).unwrap();
+        let cli = Cli::try_parse_from(["katt", "--no-plantuml", "--plantuml-binary", "/opt/puml"]).unwrap();
         assert!(cli.no_plantuml);
         assert_eq!(cli.plantuml_binary, "/opt/puml");
         assert_eq!(cli.plantuml_server, None);
-        let cli = Cli::try_parse_from(["mdcat", "--plantuml-server", "http://localhost:8080"]).unwrap();
+        let cli = Cli::try_parse_from(["katt", "--plantuml-server", "http://localhost:8080"]).unwrap();
         assert_eq!(cli.plantuml_server.as_deref(), Some("http://localhost:8080"));
     }
 }

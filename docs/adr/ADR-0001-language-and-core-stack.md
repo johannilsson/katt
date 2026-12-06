@@ -3,6 +3,8 @@
 **Date**: 2026-03-08
 **Status**: Accepted
 
+> **Note (2026-12-06):** The project was renamed from `mdcat` to `katt`, and the `mdless` pager alias was dropped in favour of `katt --pager`. This record is kept as written.
+
 ## Context
 
 We are building `mdcat`, a terminal tool that:

@@ -1,7 +1,7 @@
 # Release notes
 
-mdcat renders **bold**, *italic*, `inline code`, ~~strikethrough~~ and
-[clickable links](https://github.com/johannilsson/mdcat) right in your terminal.
+katt renders **bold**, *italic*, `inline code`, ~~strikethrough~~ and
+[clickable links](https://github.com/johannilsson/katt) right in your terminal.
 
 > Block quotes are wrapped to fit the terminal width, and footnotes[^1] are
 > collected at the end of the document.

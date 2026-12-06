@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-    A[Markdown] --> B(mdcat)
+    A[Markdown] --> B(katt)
     B --> C{Terminal}
     C -->|Kitty / Ghostty| D[Kitty graphics]
     C -->|iTerm2 / WezTerm| E[Inline images]

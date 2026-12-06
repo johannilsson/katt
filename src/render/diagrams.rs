@@ -66,7 +66,7 @@ impl DiagramCache {
         }
         let result = render().map(Rc::new).map_err(|e| format!("{e:#}"));
         if let Err(e) = &result {
-            eprintln!("mdcat: {} render failed: {e}", kind.name());
+            eprintln!("katt: {} render failed: {e}", kind.name());
         }
         self.entries.borrow_mut().insert(key, result.clone());
         result
