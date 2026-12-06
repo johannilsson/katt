@@ -51,6 +51,8 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 **`src/terminal.rs`** — Terminal width/height detection, TTY check, and image protocol detection. Protocol priority: Kitty (`$TERM=xterm-kitty`) → iTerm2/WezTerm (`$TERM_PROGRAM`) → Unicode blocks fallback. Overridable via `--image-protocol`.
 
+**`src/kitty_pager/`** — katt's own fullscreen pager for Kitty/Ghostty: keeps images in place while scrolling via the Kitty graphics protocol (crossterm event loop). Used instead of `minus` when the Kitty protocol is active. See `docs/kitty-pager.md`.
+
 **`src/pager.rs`** — Wraps `minus::page_all()`. The embedded pager (rather than spawning `less`) is critical: it preserves terminal graphics escape sequences (Kitty/iTerm2 protocols) that external pagers would strip.
 
 **`src/main.rs`** — CLI parsing via `clap` (derive API). Pager activation logic: `--pager` flag, `--no-pager` flag, or auto (TTY + content exceeds terminal height).

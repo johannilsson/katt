@@ -3,7 +3,7 @@
 `cat` for Markdown. Render formatted Markdown in the terminal, with syntax
 highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 
-![katt rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](docs/screenshots/formatting.png)
+![katt rendering headings, inline styles, a block quote, a highlighted Rust code block, a table and a task list](https://raw.githubusercontent.com/johannilsson/katt/main/docs/screenshots/formatting.png)
 
 ```bash
 katt README.md
@@ -26,22 +26,28 @@ katt --pager long-doc.md
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
-![katt rendering a Mermaid flowchart inline in the terminal](docs/screenshots/mermaid.png)
+![katt rendering a Mermaid flowchart inline in the terminal](https://raw.githubusercontent.com/johannilsson/katt/main/docs/screenshots/mermaid.png)
 
 ## Install
 
-katt is not on crates.io yet. Build it from source with a recent Rust toolchain:
+Install from [crates.io](https://crates.io/crates/katt) with a recent Rust toolchain:
 
 ```bash
-git clone https://github.com/johannilsson/katt
-cd katt
-cargo install --path .
+cargo install katt
 ```
 
 To load images from `http(s)://` URLs, enable the `network-images` feature:
 
 ```bash
-cargo install --path . --features network-images
+cargo install katt --features network-images
+```
+
+To build from source instead:
+
+```bash
+git clone https://github.com/johannilsson/katt
+cd katt
+cargo install --path .
 ```
 
 ### Mermaid diagrams (optional)
@@ -111,7 +117,7 @@ images off with `--no-images`.
 Pass `--pager` to scroll through long documents.
 
 In Kitty and Ghostty, katt uses its own pager
-([`kitty-pager`](kitty-pager/README.md)), which keeps images and diagrams in
+([details](https://github.com/johannilsson/katt/blob/main/docs/kitty-pager.md)), which keeps images and diagrams in
 place as you scroll. Keys: `j`/`k` or arrows to scroll, `Ctrl-D`/`Ctrl-B` for
 half pages, `PgDn`/`PgUp`, `g`/`G` for top and bottom, and `q` to quit.
 
@@ -173,4 +179,4 @@ npm run shoot
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).

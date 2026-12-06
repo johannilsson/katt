@@ -23,7 +23,7 @@ pub use diagrams::DiagramCache;
 /// here instead of emitting Kitty escape sequences, and returns a sentinel string
 /// so that `build_kitty_document` can reconstruct the image positions.
 pub struct KittyImageStore {
-    pub images: Vec<kitty_pager::KittyImage>,
+    pub images: Vec<crate::kitty_pager::KittyImage>,
     next_id: u32,
 }
 
@@ -42,7 +42,7 @@ impl KittyImageStore {
     ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.images.push(kitty_pager::KittyImage {
+        self.images.push(crate::kitty_pager::KittyImage {
             id,
             rgba_data,
             pixel_width,
@@ -109,8 +109,8 @@ fn separator(name: &str, width: usize) -> String {
 pub fn build_kitty_document(
     rendered: &str,
     store: &KittyImageStore,
-) -> kitty_pager::KittyDocument {
-    use kitty_pager::{DocItem, KittyDocument};
+) -> crate::kitty_pager::KittyDocument {
+    use crate::kitty_pager::{DocItem, KittyDocument};
 
     let mut items = Vec::new();
     let mut remaining = rendered;
@@ -147,7 +147,7 @@ pub fn build_kitty_document(
     KittyDocument { items }
 }
 
-fn parse_sentinel(sentinel: &str, store: &KittyImageStore) -> Option<kitty_pager::KittyImage> {
+fn parse_sentinel(sentinel: &str, store: &KittyImageStore) -> Option<crate::kitty_pager::KittyImage> {
     // sentinel = "KITTY:{id}:{cols}:{pw}:{ph}"
     let rest = sentinel.strip_prefix("KITTY:")?;
     let mut parts = rest.splitn(4, ':');
@@ -155,7 +155,7 @@ fn parse_sentinel(sentinel: &str, store: &KittyImageStore) -> Option<kitty_pager
     let cols: u16 = parts.next()?.parse().ok()?;
 
     let img = store.images.iter().find(|i| i.id == id)?;
-    Some(kitty_pager::KittyImage {
+    Some(crate::kitty_pager::KittyImage {
         id: img.id,
         rgba_data: img.rgba_data.clone(),
         pixel_width: img.pixel_width,
@@ -195,7 +195,7 @@ mod tests {
         let doc = build_kitty_document("hello\nworld", &store);
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
-            kitty_pager::DocItem::Text(s) => assert_eq!(s, "hello\nworld"),
+            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "hello\nworld"),
             _ => panic!("expected Text"),
         }
     }
@@ -208,18 +208,18 @@ mod tests {
         let doc = build_kitty_document(rendered, &store);
         assert_eq!(doc.items.len(), 3);
         match &doc.items[0] {
-            kitty_pager::DocItem::Text(s) => assert_eq!(s, "before\n"),
+            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "before\n"),
             _ => panic!("expected Text"),
         }
         match &doc.items[1] {
-            kitty_pager::DocItem::Image(img) => {
+            crate::kitty_pager::DocItem::Image(img) => {
                 assert_eq!(img.id, 1);
                 assert_eq!(img.display_cols, Some(20));
             }
             _ => panic!("expected Image"),
         }
         match &doc.items[2] {
-            kitty_pager::DocItem::Text(s) => assert_eq!(s, "after"),
+            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "after"),
             _ => panic!("expected Text"),
         }
     }
@@ -232,7 +232,7 @@ mod tests {
         let doc = build_kitty_document(rendered, &store);
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
-            kitty_pager::DocItem::Image(img) => assert_eq!(img.display_cols, None),
+            crate::kitty_pager::DocItem::Image(img) => assert_eq!(img.display_cols, None),
             _ => panic!("expected Image"),
         }
     }

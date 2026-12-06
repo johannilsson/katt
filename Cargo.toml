@@ -1,13 +1,15 @@
-[workspace]
-members = ["kitty-pager"]
-resolver = "2"
-
 [package]
 name = "katt"
 version = "0.1.0"
 edition = "2021"
 description = "Cat for markdown - render formatted markdown with images and diagrams in the terminal"
 license = "MIT"
+repository = "https://github.com/johannilsson/katt"
+readme = "README.md"
+keywords = ["markdown", "terminal", "cli", "pager", "mermaid"]
+categories = ["command-line-utilities"]
+rust-version = "1.94"
+include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [[bin]]
 name = "katt"
@@ -21,9 +23,6 @@ network-images = ["ureq"]
 plantuml-server = ["ureq"]
 
 [dependencies]
-# Kitty pager (workspace sibling)
-kitty-pager = { path = "kitty-pager" }
-
 # Markdown parsing - full GFM AST
 comrak = "0.56"
 
@@ -48,8 +47,8 @@ anyhow = "1"
 # Terminal size detection
 terminal_size = "0.4"
 
-# Unix FFI for terminal pixel size queries
-libc = "0.2"
+# Terminal input and raw mode for the Kitty pager
+crossterm = "0.29"
 
 # Deflate for PlantUML server URLs (already used by the png decoder)
 flate2 = "1"
@@ -63,6 +62,10 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Optional: network image fetching
 ureq = { version = "3", optional = true }
 unicode-width = "0.2.3"
+
+[target.'cfg(unix)'.dependencies]
+# Unix FFI for terminal pixel size queries
+libc = "0.2"
 
 [profile.release]
 opt-level = 3

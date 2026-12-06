@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 mod input;
+mod kitty_pager;
 mod pager;
 mod render;
 mod terminal;
