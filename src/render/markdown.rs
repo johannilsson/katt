@@ -503,7 +503,8 @@ fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> 
     // trailing CR (from CRLF files) would be printed before the closing reset.
     let highlighted = highlight_code(code.trim_end_matches(['\n', '\r']), lang, &config.theme);
     let width = (config.width as usize).saturating_sub(indent);
-    let inner = width.min(60);
+    // Leave room for the two corner characters so the border fits in `width`.
+    let inner = width.saturating_sub(2).min(60);
     let line = "─".repeat(inner);
     let lang_label = if lang.is_empty() { String::new() } else { format!(" {lang} ") };
     // The label replaces part of the top border so both borders are equally wide.
@@ -1076,6 +1077,38 @@ mod tests {
         let result = render_code_block("plain\n", "", &test_config(80), 0);
         let (top, bottom) = code_block_borders(&result);
         assert_eq!(top, bottom, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_fits_narrow_width() {
+        // The corners add two columns to the border, so it must not exceed the width.
+        let result = render_code_block("plain\n", "rust", &test_config(40), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 40, "got: {result:?}");
+        assert_eq!(bottom, 40, "got: {result:?}");
+    }
+
+    #[test]
+    fn indented_code_block_fits_width() {
+        let result = render_code_block("plain\n", "", &test_config(40), 4);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 40, "got: {result:?}");
+        assert_eq!(bottom, 40, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_in_list_fits_width() {
+        let result = render_document("- item\n  ```\n  code\n  ```\n", None, &test_config(40)).unwrap();
+        for line in result.lines() {
+            assert!(visible_len(line) <= 40, "line too wide: {line:?}");
+        }
+    }
+
+    #[test]
+    fn code_block_keeps_max_width_on_wide_terminals() {
+        let result = render_code_block("plain\n", "", &test_config(200), 0);
+        let (top, _) = code_block_borders(&result);
+        assert_eq!(top, 62, "got: {result:?}");
     }
 
     #[test]
