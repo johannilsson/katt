@@ -248,7 +248,7 @@ fn render_node<'a>(
             drop(data);
         }
 
-        NodeValue::ThematicBreak => {
+        NodeValue::ThematicBreak(_) => {
             drop(data);
             // Stay inside the enclosing list item's indent so the rule fits the terminal.
             let line = "─".repeat((config.width as usize).saturating_sub(indent));
@@ -349,18 +349,18 @@ fn render_inline<'a>(
             output.push('\n');
         }
 
-        NodeValue::Strong => {
+        NodeValue::Strong(_) => {
             drop(data);
             // Switch off only bold so enclosing styles stay active.
             render_styled_span(node, output, base_dir, config, "\x1b[1m", "\x1b[22m")?;
         }
 
-        NodeValue::Emph => {
+        NodeValue::Emph(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[3m", "\x1b[23m")?;
         }
 
-        NodeValue::Strikethrough => {
+        NodeValue::Strikethrough(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[9m", "\x1b[29m")?;
         }
@@ -1893,6 +1893,13 @@ mod tests {
                         break;
                     }
                 }
+            } else if c == '\x1b' && chars.peek() == Some(&']') {
+                // OSC (hyperlinks): skip until ST (ESC \) or BEL.
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
             } else {
                 out.push(c);
             }
@@ -2004,5 +2011,96 @@ mod tests {
         let arena = Arena::new();
         let root = parse_document(&arena, md, &Options::default());
         assert_eq!(plantuml_sources(root), vec!["A\n", "B\n", "C\n"]);
+    }
+
+    /// Render a fixture from `tests/fixtures` to plain text.
+    fn render_fixture(markdown: &str) -> String {
+        let rendered = render_document(markdown, None, &test_config(80)).unwrap();
+        strip_ansi(&rendered)
+    }
+
+    fn assert_contains_all(plain: &str, expected: &[&str]) {
+        for line in expected {
+            assert!(plain.contains(line), "missing {line:?} in:\n{plain}");
+        }
+    }
+
+    #[test]
+    fn commonmark_fixture_renders_core_syntax() {
+        let plain = render_fixture(include_str!("../../tests/fixtures/commonmark.md"));
+        assert_contains_all(&plain, &[
+            // ATX and setext headings
+            "  CommonMark\n",
+            "Headings\n──────────\n",
+            "### Level three\n",
+            "  Setext heading one\n",
+            "Setext heading two\n────────────────────\n",
+            // Soft breaks join, hard breaks don't
+            "A paragraph that spans two source lines is joined into one.\n",
+            "A hard break with a backslash\nand one with two trailing spaces\nend here.\n",
+            // Emphasis markers are consumed
+            "Emphasis, also emphasis, strong, also strong, and both at once.",
+            // Indented, fenced and tilde code blocks
+            "│ indented code block\n│ second line\n",
+            "┌ rust ─",
+            "│     println!(\"fenced with a language\");\n",
+            "│ tilde fence, no language\n",
+            // Nested block quotes with a list inside
+            "│ A quote.\n",
+            "│ │ A nested quote.\n",
+            "│ • one\n│ • two\n",
+            // Bullet, nested and ordered lists, with start numbers
+            "• Bullet with dash\n• Second bullet\n  • Nested bullet\n    • Deeper bullet\n",
+            "1. First\n2. Second\n   1. Nested ordered\n3. Third\n",
+            "7. Starts at seven\n8. Eight\n",
+            "• Loose list item\n\n  with a second paragraph.\n",
+            // Links show their destination; autolinks don't repeat it
+            "inline link (→ https://commonmark.org)",
+            "reference link (→ https://commonmark.org/help/)",
+            "collapsed reference (→ https://spec.commonmark.org/0.31.2/)",
+            "an autolink\nhttps://example.com.",
+            "[image: Alt text for a missing image]",
+            // Escapes and entities
+            "*not emphasis*, # not a heading, [not a link]",
+            "Entities: & © <tag> # ☺",
+            "Block-level HTML.",
+        ]);
+        let breaks = plain.lines().filter(|l| *l == "─".repeat(80)).count();
+        assert_eq!(breaks, 3, "{plain}");
+        for syntax in ["**", "__", "```", "~~~", "[ref]", "&amp;"] {
+            assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
+        }
+        assert!(!plain.lines().any(|l| l.starts_with('>')), "quote marker leaked into:\n{plain}");
+    }
+
+    #[test]
+    fn gfm_fixture_renders_extensions() {
+        let plain = render_fixture(include_str!("../../tests/fixtures/gfm.md"));
+        assert_contains_all(&plain, &[
+            "title: GFM fixture\n",
+            // Tables, with column alignment and inline formatting in cells
+            "│ Left        │ Center │ Right │\n",
+            "│ a           │   b    │     c │\n",
+            "│ longer cell │  code  │  bold │\n",
+            "│ link        │ struck │    42 │\n",
+            "│ Single column │\n",
+            // Task lists, nested and ordered
+            "☐ Unchecked task\n☑ Checked task\n",
+            "  ☑ Nested checked task\n",
+            "☑ Ordered task\n☐ Another ordered task\n",
+            // Strikethrough with one and two tildes
+            "Struck through and single tilde.",
+            // Extended autolinks
+            "Bare URL: https://github.com and www.example.com (→ http://www.example.com)",
+            // Footnotes in text, headings and table cells
+            "A sentence with a footnote.[1] Another with a named one.[note]",
+            "### Heading with a footnote[1]\n",
+            "│ cell[note] │ plain         │\n",
+            "[1]: The first footnote.\n",
+            "[note]: A named footnote, with  code .\n",
+        ]);
+        for syntax in ["~~", "[ ]", "[x]", "[^", "|:", "---"] {
+            assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
+        }
     }
 }
