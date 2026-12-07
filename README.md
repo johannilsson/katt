@@ -1,5 +1,10 @@
 # katt
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/katt-dark.svg">
+  <img src="docs/logo/katt-light.svg" alt="The katt cat" width="160" align="right">
+</picture>
+
 `cat` for Markdown. Render formatted Markdown in the terminal, with syntax
 highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 
