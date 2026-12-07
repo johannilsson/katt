@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::render::Config;
 use crate::render::images::render_dynamic_image;
 
-/// Which external tool renders a diagram.
+/// Which kind of diagram (and so which renderer) a code block is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DiagramKind {
     Mermaid,
@@ -19,8 +19,8 @@ pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 
 /// Rendered diagrams, keyed by kind and source text.
 ///
-/// Rendering a diagram means starting an external process (`mmdc`, or a JVM
-/// for `plantuml`), which is slow. The pager re-renders the whole document on
+/// Rendering a diagram can mean starting an external process (`mmdc`, or a
+/// JVM for `plantuml`), which is slow. The pager re-renders the whole document on
 /// every resize or file change, so results are kept here and only new or
 /// edited diagrams are rendered again. Failures are kept too, so a broken
 /// diagram is reported once rather than on every re-render.

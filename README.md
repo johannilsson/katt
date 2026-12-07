@@ -50,17 +50,17 @@ cd katt
 cargo install --path .
 ```
 
-### Mermaid diagrams (optional)
+### Mermaid diagrams
 
-Mermaid support uses [mermaid-cli](https://github.com/mermaid-js/mermaid-cli):
+Mermaid diagrams work out of the box: katt renders them itself with
+[mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer), a
+pure-Rust renderer, so you don't need Node or a browser.
 
-```bash
-npm install -g @mermaid-js/mermaid-cli
-```
-
-If `mmdc` isn't on your `PATH`, diagrams are shown as code blocks with an
-install hint. Use `--mermaid-binary` or `MMDC_PATH` to point at a binary
-somewhere else.
+If a diagram fails to render, katt shows it as a code block with the reason.
+If [mermaid-cli](https://github.com/mermaid-js/mermaid-cli) (`mmdc`) is on
+your `PATH`, katt tries it for diagrams the built-in renderer rejects. To
+render every diagram with `mmdc`, for the closest match to mermaid.js, pass
+`--mermaid-binary <PATH>` or set `MMDC_PATH`.
 
 ### PlantUML diagrams (optional)
 
@@ -114,7 +114,7 @@ images off with `--no-images`.
 
 katt also asks the terminal for its background colour (falling back to
 `$COLORFGBG`, then dark). Diagrams and code follow it: on a dark background,
-Mermaid uses mermaid-cli's dark theme and PlantUML its dark mode (PlantUML
+Mermaid uses its dark theme and PlantUML its dark mode (PlantUML
 1.2023.13 or later; diagrams from `--plantuml-server` stay light); on a light
 background, both draw light and code is highlighted with `base16-ocean.light`.
 Override with `--background dark|light`.
@@ -150,7 +150,7 @@ Pass `--width` to keep a fixed width instead.
 | `--background <BG>`         | `auto`, `dark` or `light`: the terminal background diagrams and code are coloured for |
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |
-| `--mermaid-binary <PATH>`   | Path to `mmdc` (`MMDC_PATH`)                                  |
+| `--mermaid-binary <PATH>`   | Render Mermaid with `mmdc` instead of the built-in renderer (`MMDC_PATH`) |
 | `--no-plantuml`             | Show PlantUML blocks as code                                  |
 | `--plantuml-binary <PATH>`  | Path to `plantuml` (`PLANTUML_PATH`)                          |
 | `--plantuml-server <URL>`  | Render PlantUML via a server (`PLANTUML_SERVER`)              |

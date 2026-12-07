@@ -41,9 +41,9 @@ struct Cli {
     #[arg(long)]
     no_mermaid: bool,
 
-    /// Path to mmdc binary (mermaid-cli)
-    #[arg(long, default_value = "mmdc", env = "MMDC_PATH")]
-    mermaid_binary: String,
+    /// Render Mermaid with this mmdc binary (mermaid-cli) instead of the built-in renderer
+    #[arg(long, value_name = "PATH", env = "MMDC_PATH")]
+    mermaid_binary: Option<String>,
 
     /// Disable PlantUML diagram rendering
     #[arg(long)]

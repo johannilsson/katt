@@ -243,7 +243,7 @@ mod tests {
             width: 80,
             images: true,
             mermaid: false,
-            mermaid_binary: String::new(),
+            mermaid_binary: None,
             plantuml: true,
             plantuml_binary: binary.into(),
             plantuml_server: None,

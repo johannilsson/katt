@@ -53,7 +53,10 @@ crossterm = "0.29"
 # Deflate for PlantUML server URLs (already used by the png decoder)
 flate2 = "1"
 
-# Temp files (for Mermaid mmdc subprocess)
+# Built-in Mermaid renderer (pure Rust; we rasterize its SVG with resvg)
+mermaid-rs-renderer = { version = "0.3", default-features = false }
+
+# Temp files (for the optional Mermaid mmdc subprocess)
 tempfile = "3"
 
 # Image decoding
