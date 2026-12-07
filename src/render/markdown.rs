@@ -753,6 +753,13 @@ fn collect_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
         NodeValue::Code(code) => output.push_str(&code.literal),
         NodeValue::SoftBreak | NodeValue::LineBreak => output.push(' '),
         NodeValue::HtmlInline(html) if is_br_tag(html) => output.push(' '),
+        // Headings and table cells are built from plain text; keep the marker
+        // so a reference there isn't silently dropped.
+        NodeValue::FootnoteReference(reference) => {
+            output.push('[');
+            output.push_str(&reference.name);
+            output.push(']');
+        }
         _ => {
             drop(data);
             for child in node.children() {
@@ -1260,6 +1267,20 @@ mod tests {
         let md = "Hello[^1]\n\n[^1]: The note";
         let result = render_document(md, None, &test_config(80)).unwrap();
         assert!(result.contains("Hello\x1b[2m[1]\x1b[0m"), "got: {result:?}");
+    }
+
+    #[test]
+    fn footnote_reference_in_heading_is_kept() {
+        let md = "# Title[^1]\n\n[^1]: The note";
+        let plain = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(plain.contains("  Title[1]\n"), "got: {plain:?}");
+    }
+
+    #[test]
+    fn footnote_reference_in_table_cell_is_kept() {
+        let md = "| A | B |\n|---|---|\n| x[^1] | y |\n\n[^1]: The note";
+        let plain = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(plain.contains(" x[1] "), "got: {plain:?}");
     }
 
     #[test]
