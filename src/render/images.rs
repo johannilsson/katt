@@ -159,32 +159,47 @@ fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> 
     if resolved.extension().map(|e| e.eq_ignore_ascii_case("svg")).unwrap_or(false) {
         let data = std::fs::read(&resolved)
             .with_context(|| format!("failed to read SVG '{}'", resolved.display()))?;
-        rasterize_svg(&data)
+        rasterize_svg(&data, 1.0)
     } else {
         image::open(&resolved)
             .with_context(|| format!("failed to open image '{}'", resolved.display()))
     }
 }
 
-pub fn rasterize_svg(svg_data: &[u8]) -> Result<DynamicImage> {
+/// Rasterize an SVG at `scale` times its natural size. Diagrams use a scale
+/// above 1 so they stay sharp on HiDPI terminals (see ADR-0003).
+pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
     use resvg::usvg::{Options, Tree};
     use resvg::tiny_skia::{Pixmap, Transform};
+    use std::sync::{Arc, OnceLock};
 
-    let mut options = Options::default();
-    options.fontdb_mut().load_system_fonts();
+    // Loading system fonts scans every font file, so do it once per run.
+    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    let fontdb = FONTS.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    });
+
+    let options = Options { fontdb: fontdb.clone(), ..Options::default() };
     let tree = Tree::from_data(svg_data, &options)
         .context("failed to parse SVG")?;
 
     let size = tree.size();
-    let width = size.width() as u32;
-    let height = size.height() as u32;
+    let width = (size.width() * scale).ceil() as u32;
+    let height = (size.height() * scale).ceil() as u32;
 
     let mut pixmap = Pixmap::new(width, height)
         .context("failed to create pixmap")?;
 
-    resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
+    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
 
-    let rgba_data = pixmap.data().to_vec();
+    // tiny-skia stores premultiplied alpha; the image crate expects straight.
+    let mut rgba_data = Vec::with_capacity(pixmap.data().len());
+    for px in pixmap.pixels() {
+        let c = px.demultiply();
+        rgba_data.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
     let img = image::RgbaImage::from_raw(width, height, rgba_data)
         .context("failed to convert pixmap to image")?;
 
@@ -210,4 +225,35 @@ fn load_remote_image(url: &str) -> Result<DynamicImage> {
 #[cfg(not(feature = "network-images"))]
 fn load_remote_image(url: &str) -> Result<DynamicImage> {
     bail!("network image support not compiled in (build with --features network-images): {url}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="4"><rect x="0" y="0" width="5" height="4" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
+
+    #[test]
+    fn rasterize_svg_scales_size() {
+        let one = rasterize_svg(SQUARE, 1.0).unwrap();
+        assert_eq!((one.width(), one.height()), (10, 4));
+        let three = rasterize_svg(SQUARE, 3.0).unwrap();
+        assert_eq!((three.width(), three.height()), (30, 12));
+    }
+
+    #[test]
+    fn rasterize_svg_keeps_straight_alpha() {
+        let img = rasterize_svg(SQUARE, 1.0).unwrap().to_rgba8();
+        let filled = img.get_pixel(1, 1);
+        // Half-transparent red stays full red with half alpha, not the
+        // premultiplied (128, 0, 0, 128).
+        assert_eq!(filled[0], 255);
+        assert!((filled[3] as i32 - 128).abs() <= 1, "{filled:?}");
+        assert_eq!(img.get_pixel(8, 1)[3], 0);
+    }
+
+    #[test]
+    fn rasterize_svg_rejects_garbage() {
+        assert!(rasterize_svg(b"not svg", 1.0).is_err());
+    }
 }

@@ -47,23 +47,36 @@ fn plantuml_sources<'a>(root: &'a AstNode<'a>) -> Vec<String> {
         .collect()
 }
 
-/// Render a diagram block as an image (cached), or as its source with an
-/// install hint if the external tool is missing or fails.
+/// Render a diagram block as an image (cached), or as its source with a hint
+/// if it can't be rendered.
 fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize) -> String {
     let result = config.diagram_cache.get_or_render(kind, code, || match kind {
         DiagramKind::Mermaid => render_mermaid(code, config),
         DiagramKind::PlantUml => render_plantuml(code, config),
     });
-    if let Ok(img) = result {
-        if let Ok(rendered) = display_diagram(&img, config) {
-            return rendered;
-        }
-    }
-    let hint = match kind {
-        DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli",
-        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download",
+    let error = match result {
+        Ok(img) => match display_diagram(&img, config) {
+            Ok(rendered) => return rendered,
+            Err(e) => format!("{e:#}"),
+        },
+        Err(e) => e,
     };
+    let hint = diagram_hint(kind, &error, config);
     format!("{}\x1b[2m[{hint}]\x1b[0m\n\n", render_code_block(code, "", config, indent))
+}
+
+/// The hint shown under a diagram that couldn't be rendered.
+fn diagram_hint(kind: DiagramKind, error: &str, config: &Config) -> String {
+    match kind {
+        // The built-in renderer needs nothing installed, so its failures are
+        // about the diagram itself: show why.
+        DiagramKind::Mermaid if config.mermaid_binary.is_none() => {
+            let reason = error.lines().next().unwrap_or_default();
+            format!("Mermaid diagram not rendered: {reason}")
+        }
+        DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli".into(),
+        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download".into(),
+    }
 }
 
 fn render_node<'a>(
@@ -1006,7 +1019,7 @@ mod tests {
             width,
             images: false,
             mermaid: false,
-            mermaid_binary: String::new(),
+            mermaid_binary: None,
             plantuml: false,
             plantuml_binary: String::new(),
             plantuml_server: None,
@@ -1133,7 +1146,7 @@ mod tests {
         // Like `PlantUML`/`puml`, a `Mermaid` fence is a diagram, not a code block.
         let mut config = test_config(80);
         config.mermaid = true;
-        config.mermaid_binary = "mdcat-test-missing-mmdc".into();
+        config.mermaid_binary = Some("mdcat-test-missing-mmdc".into());
         for fence in ["mermaid", "Mermaid", "MERMAID"] {
             let md = format!("```{fence}\ngraph TD; A-->B\n```\n");
             let result = render_document(&md, None, &config).unwrap();
@@ -1146,6 +1159,16 @@ mod tests {
         let result = render_document("```Mermaid\ngraph TD; A-->B\n```\n", None, &test_config(80)).unwrap();
         assert!(!result.contains("Install mmdc"));
         assert!(result.contains("Mermaid"));
+    }
+
+    #[test]
+    fn mermaid_builtin_failure_shows_reason_not_install_hint() {
+        let mut config = test_config(80);
+        config.mermaid = true;
+        let hint = diagram_hint(DiagramKind::Mermaid, "parse error at line 1\ndetails", &config);
+        assert_eq!(hint, "Mermaid diagram not rendered: parse error at line 1");
+        config.mermaid_binary = Some("mmdc".into());
+        assert!(diagram_hint(DiagramKind::Mermaid, "x", &config).contains("Install mmdc"));
     }
 
     #[test]

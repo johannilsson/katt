@@ -59,7 +59,8 @@ pub struct Config {
     pub width: u16,
     pub images: bool,
     pub mermaid: bool,
-    pub mermaid_binary: String,
+    /// Render Mermaid with this `mmdc` instead of the built-in renderer.
+    pub mermaid_binary: Option<String>,
     pub plantuml: bool,
     pub plantuml_binary: String,
     /// Base URL of a PlantUML server to render with before trying `plantuml`.
