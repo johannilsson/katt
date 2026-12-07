@@ -180,7 +180,7 @@ Design decisions are recorded in [`docs/adr`](docs/adr).
 
 The screenshots are generated from the Markdown in
 [`docs/screenshots`](docs/screenshots) by replaying katt's output in
-xterm.js inside headless Chromium. To regenerate them (needs Node and `mmdc`):
+xterm.js inside headless Chromium. To regenerate them (needs Node):
 
 ```bash
 cargo build --release

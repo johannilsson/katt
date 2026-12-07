@@ -19,7 +19,7 @@ fn main() {
 |----------------|:------:|--------------------------|
 | Code blocks    |   ✓    | 100+ languages (syntect) |
 | Tables         |   ✓    | Alignment and wrapping   |
-| Mermaid        |   ✓    | Requires `mmdc`          |
+| Mermaid        |   ✓    | Built in, no Node needed |
 
 - [x] Task lists
 - [x] Nested lists
