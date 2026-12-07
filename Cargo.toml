@@ -24,7 +24,7 @@ plantuml-server = ["ureq"]
 
 [dependencies]
 # Markdown parsing - full GFM AST
-comrak = "0.56"
+comrak = "1.3"
 
 # Base64 encoding for iTerm2/Kitty image protocols
 base64 = "0.23"
@@ -33,7 +33,7 @@ base64 = "0.23"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 
 # SVG rasterization (for Mermaid output and SVG images)
-resvg = "0.47"
+resvg = "0.51"
 
 # Embedded async pager
 minus = { version = "5", features = ["static_output", "dynamic_output", "search"] }

@@ -169,20 +169,16 @@ fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> 
 /// Rasterize an SVG at `scale` times its natural size. Diagrams use a scale
 /// above 1 so they stay sharp on HiDPI terminals (see ADR-0003).
 pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
-    use resvg::usvg::{Options, Tree};
+    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
     use resvg::tiny_skia::{Pixmap, Transform};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::LazyLock;
 
-    // Loading system fonts scans every font file, so do it once per run.
-    static FONTS: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = FONTS.get_or_init(|| {
-        let mut db = resvg::usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        Arc::new(db)
-    });
+    // Loading system fonts scans every font file, so do it once per run (and
+    // only once an SVG actually contains text).
+    static FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
 
-    let options = Options { fontdb: fontdb.clone(), ..Options::default() };
-    let tree = Tree::from_data(svg_data, &options)
+    let resolvers = Resolvers { font: &*FONTS, ..Resolvers::default() };
+    let tree = Tree::from_data(svg_data, &Options::default(), &resolvers)
         .context("failed to parse SVG")?;
 
     let size = tree.size();
@@ -250,6 +246,15 @@ mod tests {
         assert_eq!(filled[0], 255);
         assert!((filled[3] as i32 - 128).abs() <= 1, "{filled:?}");
         assert_eq!(img.get_pixel(8, 1)[3], 0);
+    }
+
+    #[test]
+    fn rasterize_svg_draws_text_with_system_fonts() {
+        // Without a font resolver usvg drops text silently, leaving the
+        // labels of Mermaid diagrams blank.
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><text x="2" y="22" font-family="sans-serif" font-size="20" fill="#000000">Katt</text></svg>"##;
+        let img = rasterize_svg(svg, 1.0).unwrap().to_rgba8();
+        assert!(img.pixels().any(|p| p[3] > 0), "text was not drawn");
     }
 
     #[test]

@@ -248,7 +248,7 @@ fn render_node<'a>(
             drop(data);
         }
 
-        NodeValue::ThematicBreak => {
+        NodeValue::ThematicBreak(_) => {
             drop(data);
             // Stay inside the enclosing list item's indent so the rule fits the terminal.
             let line = "─".repeat((config.width as usize).saturating_sub(indent));
@@ -349,18 +349,18 @@ fn render_inline<'a>(
             output.push('\n');
         }
 
-        NodeValue::Strong => {
+        NodeValue::Strong(_) => {
             drop(data);
             // Switch off only bold so enclosing styles stay active.
             render_styled_span(node, output, base_dir, config, "\x1b[1m", "\x1b[22m")?;
         }
 
-        NodeValue::Emph => {
+        NodeValue::Emph(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[3m", "\x1b[23m")?;
         }
 
-        NodeValue::Strikethrough => {
+        NodeValue::Strikethrough(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[9m", "\x1b[29m")?;
         }
