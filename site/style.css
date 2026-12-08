@@ -13,7 +13,35 @@
 .cat-button:focus-visible{outline-offset:0}
 
 
-.awake-eyes{display:none}:root[data-theme="dark"] .awake-eyes{display:inline}:root[data-theme="dark"] .sleepy-eyes,:root[data-theme="dark"] .cat-snooze{display:none}
+/* The cat's eyes and snores fade between themes instead of popping. */
+.eye{transform-box:fill-box;transform-origin:center;transition:opacity .3s ease,transform .3s ease}
+.awake-eyes .eye{opacity:0;transform:scaleY(.25)}.pupils{transition:transform .18s ease-out;transform:translate(var(--look-x,0px),var(--look-y,0px))}
+.cat-snooze{transition:opacity .35s ease}.cat-tail{transform-box:view-box;transform-origin:238px 282px}
+:root[data-theme="dark"] .awake-eyes .eye{opacity:1;transform:none}:root[data-theme="dark"] .sleepy-eyes .eye,:root[data-theme="dark"] .cat-snooze{opacity:0}
+
+/* Hover: the sleepy cat stops snoring and peeks with one eye; the awake cat blinks, watches the pointer and swishes its tail. */
+@media(hover:hover){
+  .cat-button:hover .sleepy-eyes .eye-r{opacity:0}
+  .cat-button:hover .awake-eyes .eye-r{opacity:1;transform:scaleY(.6);transition-delay:.12s}
+  :root:not([data-theme="dark"]) .cat-button:hover .cat-snooze{opacity:.15}
+  .cat-button:hover .cat-tail{animation:cat-flick 1.4s ease-in-out .2s}
+  :root[data-theme="dark"] .cat-button:hover .awake-eyes .eye{transform:none;animation:cat-blink .32s ease-in-out .05s}
+  :root[data-theme="dark"] .cat-button:hover .cat-tail{animation:cat-swish 1.1s ease-in-out infinite alternate}
+}
+.cat-button:focus-visible .sleepy-eyes .eye-r{opacity:0}.cat-button:focus-visible .awake-eyes .eye-r{opacity:1;transform:scaleY(.6)}
+:root[data-theme="dark"] .cat-button:focus-visible .awake-eyes .eye{transform:none}
+@keyframes cat-blink{0%,100%{transform:scaleY(1)}45%,55%{transform:scaleY(.08)}}
+@keyframes cat-flick{0%,100%{transform:rotate(0)}35%{transform:rotate(-7deg)}70%{transform:rotate(2deg)}}
+@keyframes cat-swish{from{transform:rotate(2deg)}to{transform:rotate(-8deg)}}
+
+/* Theme switch: a cross-fade where View Transitions exist, colour transitions otherwise. */
+::view-transition-old(root),::view-transition-new(root){animation-duration:.5s;animation-timing-function:cubic-bezier(.4,0,.2,1)}
+.theme-fading *,.theme-fading *::before{transition:background-color .5s ease,color .5s ease,border-color .5s ease,fill .5s ease,stroke .5s ease,opacity .5s ease,transform .3s ease}
+
+@media(prefers-reduced-motion:reduce){
+  .cat-button:hover .cat-tail,:root[data-theme="dark"] .cat-button:hover .cat-tail,:root[data-theme="dark"] .cat-button:hover .awake-eyes .eye{animation:none}
+  .pupils{transition:none}
+}
 
 
 .demo{width:100%;max-width:none;margin:20px 0 0}.demo-video{display:block;width:100%;height:auto;aspect-ratio:1440/700;border:1px solid var(--line);border-radius:9px;background:#f0f3ed}:root[data-theme="dark"] .demo-video{background:#1c211d}.demo figcaption{margin-top:12px;text-align:left;font-size:14px}
