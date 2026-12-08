@@ -514,7 +514,10 @@ fn code_block_lang(info: &str) -> &str {
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
     // The trailing newline would otherwise render as an extra empty row, and a
     // trailing CR (from CRLF files) would be printed before the closing reset.
-    let highlighted = highlight_code(code.trim_end_matches(['\n', '\r']), lang, &config.theme);
+    // Tabs are expanded here: the terminal would measure tab stops from the screen
+    // edge rather than from the start of the code, misaligning tab-aligned columns.
+    let code = expand_tabs(code.trim_end_matches(['\n', '\r']), CODE_TAB_WIDTH);
+    let highlighted = highlight_code(&code, lang, &config.theme);
     let width = (config.width as usize).saturating_sub(indent);
     // Leave room for the two corner characters so the border fits in `width`.
     let inner = width.saturating_sub(2).min(60);
@@ -886,6 +889,37 @@ fn display_width(s: &str) -> usize {
     UnicodeWidthStr::width(s)
 }
 
+/// Tab stop width used when expanding tabs in code blocks.
+const CODE_TAB_WIDTH: usize = 4;
+
+/// Replace tabs with spaces up to the next multiple of `tab_width` columns,
+/// counting columns from the start of each line.
+fn expand_tabs(s: &str, tab_width: usize) -> String {
+    if !s.contains('\t') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut col = 0;
+    for c in s.chars() {
+        match c {
+            '\t' => {
+                let n = tab_width - col % tab_width;
+                out.extend(std::iter::repeat_n(' ', n));
+                col += n;
+            }
+            '\n' => {
+                out.push(c);
+                col = 0;
+            }
+            _ => {
+                out.push(c);
+                col += UnicodeWidthChar::width(c).unwrap_or(0);
+            }
+        }
+    }
+    out
+}
+
 /// Pad `s` with spaces on the right up to `width` display columns.
 fn pad_to(s: &str, width: usize) -> String {
     format!("{s}{}", " ".repeat(width.saturating_sub(display_width(s))))
@@ -1137,6 +1171,29 @@ mod tests {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_tabs_keep_their_alignment_after_the_border() {
+        // A raw tab would jump to the terminal's next tab stop, which is measured
+        // from the screen edge, not from where the code starts after "│ ". Columns
+        // aligned with tabs in the source then come out ragged.
+        let result = render_code_block("ab\tx\nabcdefg\ty\n\tz\n", "", &test_config(80), 4);
+        assert!(!result.contains('\t'), "got: {result:?}");
+        let plain = strip_ansi(&result);
+        let rows: Vec<&str> = plain.lines().filter(|l| l.contains('│')).collect();
+        assert_eq!(rows, ["    │ ab  x", "    │ abcdefg y", "    │     z"], "got: {plain:?}");
+    }
+
+    #[test]
+    fn expand_tabs_advances_to_the_next_stop() {
+        assert_eq!(expand_tabs("a\tb", 4), "a   b");
+        assert_eq!(expand_tabs("abcd\tb", 4), "abcd    b");
+        assert_eq!(expand_tabs("\t\tx", 4), "        x");
+        // Stops are counted per line, and wide characters take two columns.
+        assert_eq!(expand_tabs("abc\n\tx", 4), "abc\n    x");
+        assert_eq!(expand_tabs("日本\tx", 4), "日本    x");
+        assert_eq!(expand_tabs("no tabs", 4), "no tabs");
     }
 
     #[test]
