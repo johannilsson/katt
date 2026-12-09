@@ -527,7 +527,10 @@ fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> 
     let mut out = String::new();
     out.push_str(&format!("{pad}\x1b[2m┌{lang_label}{top_line}┐\x1b[0m\n"));
     for line_str in highlighted.lines() {
-        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\n"));
+        // Reset at the end of each row: the highlighter leaves the last token's
+        // colour active, which would otherwise tint the next row's border.
+        let line_str = line_str.strip_suffix("\x1b[0m").unwrap_or(line_str);
+        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\x1b[0m\n"));
     }
     out.push_str(&format!("{pad}\x1b[2m└{line}┘\x1b[0m\n\n"));
     out
@@ -1137,6 +1140,19 @@ mod tests {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_rows_reset_colour_before_next_border() {
+        // syntect leaves the last token's colour active at the end of each line,
+        // which would tint the next row's `│` border (and any line a pager shows
+        // on its own would start in a different colour). Each row must reset.
+        let result = render_code_block("let a = \"x\";\nlet b = 1;\n", "rust", &test_config(80), 0);
+        let rows: Vec<&str> = result.lines().filter(|l| l.contains('│')).collect();
+        assert_eq!(rows.len(), 2, "got: {result:?}");
+        for row in rows {
+            assert!(row.ends_with("\x1b[0m"), "row does not reset its colour: {row:?}");
+        }
     }
 
     #[test]
