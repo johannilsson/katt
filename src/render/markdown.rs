@@ -511,6 +511,37 @@ fn code_block_lang(info: &str) -> &str {
         .unwrap_or("")
 }
 
+/// The language label shown in a code block's top border, as ` lang `.
+///
+/// The label must fit within the border's `inner` width, or the top border
+/// would be wider than the bottom one (and the terminal). A language that is
+/// too long is cut short with `…`; with no room for even that, there's no label.
+fn code_block_label(lang: &str, inner: usize) -> String {
+    if lang.is_empty() {
+        return String::new();
+    }
+    // One space either side of the language.
+    let room = inner.saturating_sub(2);
+    if display_width(lang) <= room {
+        return format!(" {lang} ");
+    }
+    if room < 2 {
+        return String::new();
+    }
+    let mut cut = String::new();
+    let mut used = 0;
+    for ch in lang.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        // Leave one column for the ellipsis.
+        if used + w > room - 1 {
+            break;
+        }
+        cut.push(ch);
+        used += w;
+    }
+    format!(" {cut}… ")
+}
+
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
     // The trailing newline would otherwise render as an extra empty row, and a
     // trailing CR (from CRLF files) would be printed before the closing reset.
@@ -519,9 +550,9 @@ fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> 
     // Leave room for the two corner characters so the border fits in `width`.
     let inner = width.saturating_sub(2).min(60);
     let line = "─".repeat(inner);
-    let lang_label = if lang.is_empty() { String::new() } else { format!(" {lang} ") };
+    let lang_label = code_block_label(lang, inner);
     // The label replaces part of the top border so both borders are equally wide.
-    let top_line = "─".repeat(inner.saturating_sub(lang_label.chars().count()));
+    let top_line = "─".repeat(inner.saturating_sub(display_width(&lang_label)));
 
     let pad = " ".repeat(indent);
     let mut out = String::new();
@@ -1110,6 +1141,33 @@ mod tests {
         let (top, bottom) = code_block_borders(&result);
         assert_eq!(top, 40, "got: {result:?}");
         assert_eq!(bottom, 40, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_language_label_wider_than_border_is_truncated() {
+        // "javascript" doesn't fit a 12-column block; the top border must not
+        // grow past the bottom border and the render width.
+        let result = render_code_block("let x = 1;\n", "javascript", &test_config(12), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 12, "got: {result:?}");
+        assert_eq!(bottom, 12, "got: {result:?}");
+        assert!(result.contains(" javascr… "), "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_language_label_is_dropped_when_no_room() {
+        let result = render_code_block("x\n", "rust", &test_config(4), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
+        assert!(top <= 4, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_wide_language_label_keeps_borders_equal() {
+        // Wide (CJK) characters take two columns each in the label.
+        let result = render_code_block("x\n", "日本語", &test_config(80), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
     }
 
     #[test]
