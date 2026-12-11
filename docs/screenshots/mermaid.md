@@ -9,5 +9,5 @@ flowchart LR
     C -->|Anything else| F[Unicode blocks]
 ```
 
-Diagrams are drawn with **mermaid-cli** and shown inline as real images —
-no ASCII art. Without `mmdc` installed, the source is shown as a code block.
+Diagrams are drawn by katt's **built-in renderer** and shown inline as real
+images — no ASCII art, and no Node or browser needed.
