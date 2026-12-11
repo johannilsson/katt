@@ -238,7 +238,10 @@ fn render_node<'a>(
                 drop(child_data);
                 render_list_item(child, output, base_dir, config, indent, tight, &bullet)?;
             }
-            if !in_tight_list {
+            // Separate the list from what follows with one blank line. The last
+            // item's last block (a loose paragraph, a code block, a nested list)
+            // may already have ended with one; don't add a second.
+            if !in_tight_list && !output.ends_with("\n\n") {
                 output.push('\n');
             }
         }
@@ -2176,5 +2179,33 @@ mod tests {
         for syntax in ["~~", "[ ]", "[x]", "[^", "|:", "---"] {
             assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
         }
+    }
+
+    #[test]
+    fn loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn tight_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn list_ending_in_code_block_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n  ```\n  x\n  ```\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("┘\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn nested_loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- outer\n\n  - inner one\n\n  - inner two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• inner two\n\npara"), "got: {result:?}");
     }
 }
