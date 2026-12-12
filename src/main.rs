@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::cell::RefCell;
+use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -250,8 +251,21 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
             Some(rendered)
         })
     } else {
-        print!("{}", rendered);
-        Ok(())
+        write_output(&mut std::io::stdout().lock(), &rendered)
+    }
+}
+
+/// Write the rendered document to `out`.
+///
+/// A reader that stops early (`katt README.md | head`) closes the pipe; that is
+/// a normal end of output, not an error, so `BrokenPipe` is treated as success
+/// instead of panicking like `print!` would.
+fn write_output(out: &mut impl Write, rendered: &str) -> Result<()> {
+    match out.write_all(rendered.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(anyhow::Error::new(e).context("failed to write output"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -265,6 +279,38 @@ mod completions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer that fails every write with the given error kind.
+    struct FailingWriter(std::io::ErrorKind);
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn write_output_writes_the_document() {
+        let mut out = Vec::new();
+        write_output(&mut out, "# hi\n").unwrap();
+        assert_eq!(out, b"# hi\n");
+    }
+
+    #[test]
+    fn write_output_treats_closed_pipe_as_success() {
+        let mut out = FailingWriter(std::io::ErrorKind::BrokenPipe);
+        assert!(write_output(&mut out, "text").is_ok());
+    }
+
+    #[test]
+    fn write_output_reports_other_write_errors() {
+        let mut out = FailingWriter(std::io::ErrorKind::StorageFull);
+        let err = write_output(&mut out, "text").unwrap_err();
+        assert!(err.to_string().contains("failed to write output"));
+    }
 
     #[test]
     fn width_flag_takes_precedence_over_columns() {
