@@ -14,5 +14,6 @@ target
 # Contains mutation testing data
 **/mutants.out*/
 
-# Screenshot tooling dependencies
+# Screenshot and website demo tooling dependencies
 docs/screenshots/node_modules
+docs/site-demo/node_modules

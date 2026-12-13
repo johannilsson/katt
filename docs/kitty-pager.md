@@ -1,10 +1,10 @@
-# kitty-pager
+# Kitty pager
 
-A minimal terminal pager with [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) support for inline images. Built as a library crate so it can be embedded in other tools.
+katt's built-in pager (`src/kitty_pager/`), with [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) support for inline images.
 
 ## How it works
 
-The caller builds a `KittyDocument` — a sequence of `DocItem::Text` (ANSI-formatted strings) and `DocItem::Image` (raw RGBA pixel data) items — and hands it to `page()`.
+The caller builds a `KittyDocument` — a sequence of `DocItem::Text` (ANSI-formatted strings) and `DocItem::Image` (raw RGBA pixel data) items — and hands it to `page_with_refresh()`.
 
 The pager then:
 

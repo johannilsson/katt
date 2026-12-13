@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashSet;
 
-use crate::document::{DocItem, KittyDocument};
+use crate::kitty_pager::document::{DocItem, KittyDocument};
 
 /// A single terminal row in the laid-out document.
 pub(crate) struct LayoutEntry {
@@ -304,7 +304,7 @@ pub(crate) fn render_frame(
 /// offset from top) and `h=` (pixel height to show).  This crops without
 /// rescaling — the terminal keeps the same scale factor derived from `c=`.
 fn kitty_place(
-    img: &crate::document::KittyImage,
+    img: &crate::kitty_pager::document::KittyImage,
     effective_cols: u16,
     crop: bool,
     crop_top_px: u32,
@@ -329,7 +329,7 @@ fn kitty_place(
 /// Separating transmission from placement avoids visual artifacts during
 /// chunked data transfer (the terminal never shows a partially-received
 /// image) and ensures the cached image is always the full resolution.
-fn kitty_transmit(img: &crate::document::KittyImage) -> String {
+fn kitty_transmit(img: &crate::kitty_pager::document::KittyImage) -> String {
     let b64 = STANDARD.encode(&img.rgba_data);
 
     let mut out = String::new();
@@ -356,7 +356,7 @@ fn kitty_transmit(img: &crate::document::KittyImage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{DocItem, KittyDocument, KittyImage};
+    use crate::kitty_pager::document::{DocItem, KittyDocument, KittyImage};
 
     fn make_doc(items: Vec<DocItem>) -> KittyDocument {
         KittyDocument { items }

@@ -7,16 +7,29 @@ use std::rc::Rc;
 use crate::render::Config;
 use crate::render::diagrams::{DiagramKind, DiagramResult};
 use crate::render::plantuml_server::{self, ServerError};
+use crate::terminal::Background;
 
 /// Arguments shared by every PlantUML invocation. `-pipe` reads diagrams from
 /// stdin and writes PNGs to stdout. PlantUML renders PNGs with its own Java2D
-/// font stack and an opaque white background, so text stays readable on both
-/// dark and light terminals. `-Sdpi=192` renders at 2× scale for HiDPI
-/// terminals, matching the mermaid pipeline (see ADR-0003).
+/// font stack and an opaque background, so text stays readable whatever the
+/// terminal's colours. `-Sdpi=192` renders at 2× scale for HiDPI terminals,
+/// matching the mermaid pipeline (see ADR-0003).
 const BASE_ARGS: [&str; 5] = ["-tpng", "-pipe", "-charset", "UTF-8", "-Sdpi=192"];
 
+/// Arguments that match the diagram to the terminal background. On a dark
+/// terminal, `-darkmode` draws light lines and text on a dark background
+/// instead of a white card. PlantUML 1.2023.13 and later understand it (the
+/// `--dark-mode` spelling only arrived later); older versions ignore it and
+/// render light, as before.
+fn background_args(background: Background) -> &'static [&'static str] {
+    match background {
+        Background::Dark => &["-darkmode"],
+        Background::Light => &[],
+    }
+}
+
 /// Line PlantUML prints after each diagram in batch mode (`-pipedelimitor`).
-const DELIMITER: &str = "--mdcat-plantuml-diagram-end-7f3a9c--";
+const DELIMITER: &str = "--katt-plantuml-diagram-end-7f3a9c--";
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -37,7 +50,7 @@ pub fn render_plantuml(source: &str, config: &Config) -> Result<DynamicImage> {
     let binary = &config.plantuml_binary;
     ensure_available(binary)?;
 
-    let output = run_plantuml(binary, &[], wrap_source(source))?;
+    let output = run_plantuml(binary, config.background, &[], wrap_source(source))?;
 
     // On a syntax error PlantUML still writes an "error" PNG but exits non-zero;
     // treat that as a failure so the source is shown instead.
@@ -73,7 +86,7 @@ pub fn prerender(sources: &[String], config: &Config) {
             Some(result) => {
                 let result = result.map(Rc::new).map_err(|e| format!("plantuml server: {e}"));
                 if let Err(e) = &result {
-                    eprintln!("mdcat: plantuml render failed: {e}");
+                    eprintln!("katt: plantuml render failed: {e}");
                 }
                 cache.insert(DiagramKind::PlantUml, source, result);
                 false
@@ -90,7 +103,7 @@ pub fn prerender(sources: &[String], config: &Config) {
     let args = ["-pipedelimitor", DELIMITER, "-pipeNoStderr"];
     // The exit status is not checked: it is non-zero if any one diagram has an
     // error, and each diagram's own outcome is read from its output instead.
-    let Ok(output) = run_plantuml(&config.plantuml_binary, &args, input) else {
+    let Ok(output) = run_plantuml(&config.plantuml_binary, config.background, &args, input) else {
         return;
     };
     let Some(results) = split_batch_output(&output.stdout, pending.len()) else {
@@ -98,7 +111,7 @@ pub fn prerender(sources: &[String], config: &Config) {
     };
     for (source, result) in pending.iter().zip(results) {
         if let Err(e) = &result {
-            eprintln!("mdcat: plantuml render failed: {e}");
+            eprintln!("katt: plantuml render failed: {e}");
         }
         cache.insert(DiagramKind::PlantUml, source, result);
     }
@@ -118,7 +131,7 @@ fn render_on_server(source: &str, config: &Config) -> Option<std::result::Result
         Ok(img) => Some(Ok(img)),
         Err(ServerError::Diagram(e)) => Some(Err(e)),
         Err(ServerError::Unavailable(e)) => {
-            eprintln!("mdcat: plantuml server {server} unavailable ({e}); using local plantuml");
+            eprintln!("katt: plantuml server {server} unavailable ({e}); using local plantuml");
             cache.set_plantuml_server_down();
             None
         }
@@ -168,9 +181,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Run plantuml with `input` on stdin and collect its output.
-fn run_plantuml(binary: &str, extra_args: &[&str], input: String) -> Result<Output> {
+fn run_plantuml(binary: &str, background: Background, extra_args: &[&str], input: String) -> Result<Output> {
     let mut child = Command::new(binary)
         .args(BASE_ARGS)
+        .args(background_args(background))
         .args(extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -229,11 +243,12 @@ mod tests {
             width: 80,
             images: true,
             mermaid: false,
-            mermaid_binary: String::new(),
+            mermaid_binary: None,
             plantuml: true,
             plantuml_binary: binary.into(),
             plantuml_server: None,
             theme: String::new(),
+            background: crate::terminal::Background::Dark,
             image_protocol: Some("blocks".into()),
             kitty_store: None,
             #[cfg(feature = "annotations")]
@@ -297,8 +312,14 @@ mod tests {
     }
 
     #[test]
+    fn dark_terminals_get_dark_mode() {
+        assert_eq!(background_args(Background::Dark), ["-darkmode"]);
+        assert!(background_args(Background::Light).is_empty());
+    }
+
+    #[test]
     fn missing_binary_is_an_error() {
-        let config = test_config("mdcat-no-such-plantuml-binary");
+        let config = test_config("katt-no-such-plantuml-binary");
         let err = render_plantuml("Alice -> Bob", &config).unwrap_err();
         assert!(err.to_string().contains("not found"));
     }
@@ -363,7 +384,7 @@ mod tests {
         // One diagram gains nothing from batching; it must not be cached here
         // (the binary doesn't exist, so a batch attempt would cache nothing anyway,
         // but this checks the early return without needing a binary).
-        let config = test_config("mdcat-no-such-plantuml-binary");
+        let config = test_config("katt-no-such-plantuml-binary");
         prerender(&["A -> B".to_string()], &config);
         assert!(!config.diagram_cache.contains(DiagramKind::PlantUml, "A -> B"));
     }
@@ -406,6 +427,8 @@ mod tests {
         let args = std::fs::read_to_string(&args).unwrap();
         assert!(args.contains("-pipedelimitor") && args.contains(DELIMITER), "{args}");
         assert!(args.contains("-pipeNoStderr"), "{args}");
+        // The test config is for a dark terminal.
+        assert!(args.contains("-darkmode"), "{args}");
 
         let cache = &config.diagram_cache;
         let get = |s: &str| cache.get_or_render(DiagramKind::PlantUml, s, || bail!("not cached"));
@@ -435,7 +458,7 @@ mod tests {
                 http_response("200 OK", &[], &png(3)),
                 http_response("200 OK", &[], &png(5)),
             ]);
-            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            let config = server_config(&base, "katt-no-such-plantuml-binary");
             prerender(&["A -> B".into(), "C -> D".into()], &config);
             assert_eq!(handle.join().unwrap().len(), 2);
             let get = |s: &str| {
@@ -453,7 +476,7 @@ mod tests {
                 &["X-PlantUML-Diagram-Error: Syntax Error?"],
                 b"",
             )]);
-            let config = server_config(&base, "mdcat-no-such-plantuml-binary");
+            let config = server_config(&base, "katt-no-such-plantuml-binary");
             let err = render_plantuml("oops", &config).unwrap_err();
             assert_eq!(err.to_string(), "plantuml server: Syntax Error?");
             assert!(!config.diagram_cache.plantuml_server_down());

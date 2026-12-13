@@ -26,7 +26,7 @@ fn main() {
 def greet(name: str) -> str:
     return f"Hello, {name}!"
 
-print(greet("mdcat"))
+print(greet("katt"))
 ```
 
 ## Table

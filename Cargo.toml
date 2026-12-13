@@ -1,16 +1,18 @@
-[workspace]
-members = ["kitty-pager"]
-resolver = "2"
-
 [package]
-name = "mdcat"
+name = "katt"
 version = "0.1.0"
 edition = "2021"
 description = "Cat for markdown - render formatted markdown with images and diagrams in the terminal"
 license = "MIT"
+repository = "https://github.com/johannilsson/katt"
+readme = "README.md"
+keywords = ["markdown", "terminal", "cli", "pager", "mermaid"]
+categories = ["command-line-utilities"]
+rust-version = "1.94"
+include = ["src/**/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [[bin]]
-name = "mdcat"
+name = "katt"
 path = "src/main.rs"
 
 [features]
@@ -22,11 +24,8 @@ annotations = ["folio"]
 plantuml-server = ["ureq"]
 
 [dependencies]
-# Kitty pager (workspace sibling)
-kitty-pager = { path = "kitty-pager" }
-
 # Markdown parsing - full GFM AST
-comrak = "0.56"
+comrak = "1.3"
 
 # Base64 encoding for iTerm2/Kitty image protocols
 base64 = "0.23"
@@ -35,7 +34,7 @@ base64 = "0.23"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 
 # SVG rasterization (for Mermaid output and SVG images)
-resvg = "0.47"
+resvg = "0.51"
 
 # Embedded async pager
 minus = { version = "5", features = ["static_output", "dynamic_output", "search"] }
@@ -49,13 +48,16 @@ anyhow = "1"
 # Terminal size detection
 terminal_size = "0.4"
 
-# Unix FFI for terminal pixel size queries
-libc = "0.2"
+# Terminal input and raw mode for the Kitty pager
+crossterm = "0.29"
 
 # Deflate for PlantUML server URLs (already used by the png decoder)
 flate2 = "1"
 
-# Temp files (for Mermaid mmdc subprocess)
+# Built-in Mermaid renderer (pure Rust; we rasterize its SVG with resvg)
+mermaid-rs-renderer = { version = "0.3", default-features = false }
+
+# Temp files (for the optional Mermaid mmdc subprocess)
 tempfile = "3"
 
 # Image decoding
@@ -67,6 +69,10 @@ folio = { git = "https://github.com/johannilsson/folio", rev = "4778a5f0b43e6c3b
 # Optional: network image fetching
 ureq = { version = "3", optional = true }
 unicode-width = "0.2.3"
+
+[target.'cfg(unix)'.dependencies]
+# Unix FFI for terminal pixel size queries
+libc = "0.2"
 
 [profile.release]
 opt-level = 3

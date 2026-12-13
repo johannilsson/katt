@@ -9,9 +9,9 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 
-use crate::document::KittyDocument;
-use crate::renderer::{layout, render_frame, strip_ansi, EntryKind, LayoutEntry};
-use crate::PagerOptions;
+use crate::kitty_pager::document::KittyDocument;
+use crate::kitty_pager::renderer::{layout, render_frame, strip_ansi, EntryKind, LayoutEntry};
+use crate::kitty_pager::PagerOptions;
 
 // ── Search types ─────────────────────────────────────────────────────────────
 
@@ -434,8 +434,8 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{DocItem, KittyDocument, KittyImage};
-    use crate::renderer::layout;
+    use crate::kitty_pager::document::{DocItem, KittyDocument, KittyImage};
+    use crate::kitty_pager::renderer::layout;
 
     fn text_doc(text: &str) -> KittyDocument {
         KittyDocument { items: vec![DocItem::Text(text.to_string())] }

@@ -7,7 +7,7 @@ use crate::render::Config;
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
-use crate::render::mermaid::render_mermaid;
+use crate::render::mermaid::{is_mermaid_lang, render_mermaid};
 use crate::render::plantuml::{self, is_plantuml_lang, render_plantuml};
 use crate::render::links::osc8_link_for;
 
@@ -51,23 +51,36 @@ fn plantuml_sources<'a>(root: &'a AstNode<'a>) -> Vec<String> {
         .collect()
 }
 
-/// Render a diagram block as an image (cached), or as its source with an
-/// install hint if the external tool is missing or fails.
+/// Render a diagram block as an image (cached), or as its source with a hint
+/// if it can't be rendered.
 fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize) -> String {
     let result = config.diagram_cache.get_or_render(kind, code, || match kind {
         DiagramKind::Mermaid => render_mermaid(code, config),
         DiagramKind::PlantUml => render_plantuml(code, config),
     });
-    if let Ok(img) = result {
-        if let Ok(rendered) = display_diagram(&img, config) {
-            return rendered;
-        }
-    }
-    let hint = match kind {
-        DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli",
-        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download",
+    let error = match result {
+        Ok(img) => match display_diagram(&img, config) {
+            Ok(rendered) => return rendered,
+            Err(e) => format!("{e:#}"),
+        },
+        Err(e) => e,
     };
+    let hint = diagram_hint(kind, &error, config);
     format!("{}\x1b[2m[{hint}]\x1b[0m\n\n", render_code_block(code, "", config, indent))
+}
+
+/// The hint shown under a diagram that couldn't be rendered.
+fn diagram_hint(kind: DiagramKind, error: &str, config: &Config) -> String {
+    match kind {
+        // The built-in renderer needs nothing installed, so its failures are
+        // about the diagram itself: show why.
+        DiagramKind::Mermaid if config.mermaid_binary.is_none() => {
+            let reason = error.lines().next().unwrap_or_default();
+            format!("Mermaid diagram not rendered: {reason}")
+        }
+        DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli".into(),
+        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download".into(),
+    }
 }
 
 fn render_node<'a>(
@@ -193,7 +206,7 @@ fn render_node<'a>(
             let code = cb.literal.clone();
             drop(data);
 
-            if lang == "mermaid" && config.mermaid {
+            if is_mermaid_lang(&lang) && config.mermaid {
                 output.push_str(&render_diagram(DiagramKind::Mermaid, &code, config, indent));
             } else if is_plantuml_lang(&lang) && config.plantuml {
                 output.push_str(&render_diagram(DiagramKind::PlantUml, &code, config, indent));
@@ -242,7 +255,10 @@ fn render_node<'a>(
                 drop(child_data);
                 render_list_item(child, output, base_dir, config, indent, tight, &bullet)?;
             }
-            if !in_tight_list {
+            // Separate the list from what follows with one blank line. The last
+            // item's last block (a loose paragraph, a code block, a nested list)
+            // may already have ended with one; don't add a second.
+            if !in_tight_list && !output.ends_with("\n\n") {
                 output.push('\n');
             }
         }
@@ -252,7 +268,7 @@ fn render_node<'a>(
             drop(data);
         }
 
-        NodeValue::ThematicBreak => {
+        NodeValue::ThematicBreak(_) => {
             drop(data);
             // Stay inside the enclosing list item's indent so the rule fits the terminal.
             let line = "─".repeat((config.width as usize).saturating_sub(indent));
@@ -382,18 +398,18 @@ fn render_inline<'a>(
             output.push('\n');
         }
 
-        NodeValue::Strong => {
+        NodeValue::Strong(_) => {
             drop(data);
             // Switch off only bold so enclosing styles stay active.
             render_styled_span(node, output, base_dir, config, "\x1b[1m", "\x1b[22m")?;
         }
 
-        NodeValue::Emph => {
+        NodeValue::Emph(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[3m", "\x1b[23m")?;
         }
 
-        NodeValue::Strikethrough => {
+        NodeValue::Strikethrough(_) => {
             drop(data);
             render_styled_span(node, output, base_dir, config, "\x1b[9m", "\x1b[29m")?;
         }
@@ -429,7 +445,7 @@ fn render_inline<'a>(
                 match render_image(&url, &alt, base_dir, config) {
                     Ok(img_str) => output.push_str(&img_str),
                     Err(e) => {
-                        eprintln!("mdcat: image render failed ({url}): {e}");
+                        eprintln!("katt: image render failed ({url}): {e}");
                         output.push_str(&format!("\x1b[2m[image: {placeholder}]\x1b[0m"));
                     }
                 }
@@ -544,22 +560,57 @@ fn code_block_lang(info: &str) -> &str {
         .unwrap_or("")
 }
 
+/// The language label shown in a code block's top border, as ` lang `.
+///
+/// The label must fit within the border's `inner` width, or the top border
+/// would be wider than the bottom one (and the terminal). A language that is
+/// too long is cut short with `…`; with no room for even that, there's no label.
+fn code_block_label(lang: &str, inner: usize) -> String {
+    if lang.is_empty() {
+        return String::new();
+    }
+    // One space either side of the language.
+    let room = inner.saturating_sub(2);
+    if display_width(lang) <= room {
+        return format!(" {lang} ");
+    }
+    if room < 2 {
+        return String::new();
+    }
+    let mut cut = String::new();
+    let mut used = 0;
+    for ch in lang.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        // Leave one column for the ellipsis.
+        if used + w > room - 1 {
+            break;
+        }
+        cut.push(ch);
+        used += w;
+    }
+    format!(" {cut}… ")
+}
+
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
     // The trailing newline would otherwise render as an extra empty row, and a
     // trailing CR (from CRLF files) would be printed before the closing reset.
     let highlighted = highlight_code(code.trim_end_matches(['\n', '\r']), lang, &config.theme);
     let width = (config.width as usize).saturating_sub(indent);
-    let inner = width.min(60);
+    // Leave room for the two corner characters so the border fits in `width`.
+    let inner = width.saturating_sub(2).min(60);
     let line = "─".repeat(inner);
-    let lang_label = if lang.is_empty() { String::new() } else { format!(" {lang} ") };
+    let lang_label = code_block_label(lang, inner);
     // The label replaces part of the top border so both borders are equally wide.
-    let top_line = "─".repeat(inner.saturating_sub(lang_label.chars().count()));
+    let top_line = "─".repeat(inner.saturating_sub(display_width(&lang_label)));
 
     let pad = " ".repeat(indent);
     let mut out = String::new();
     out.push_str(&format!("{pad}\x1b[2m┌{lang_label}{top_line}┐\x1b[0m\n"));
     for line_str in highlighted.lines() {
-        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\n"));
+        // Reset at the end of each row: the highlighter leaves the last token's
+        // colour active, which would otherwise tint the next row's border.
+        let line_str = line_str.strip_suffix("\x1b[0m").unwrap_or(line_str);
+        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\x1b[0m\n"));
     }
     out.push_str(&format!("{pad}\x1b[2m└{line}┘\x1b[0m\n\n"));
     out
@@ -814,6 +865,13 @@ fn collect_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
         NodeValue::Code(code) => output.push_str(&code.literal),
         NodeValue::SoftBreak | NodeValue::LineBreak => output.push(' '),
         NodeValue::HtmlInline(html) if is_br_tag(html) => output.push(' '),
+        // Headings and table cells are built from plain text; keep the marker
+        // so a reference there isn't silently dropped.
+        NodeValue::FootnoteReference(reference) => {
+            output.push('[');
+            output.push_str(&reference.name);
+            output.push(']');
+        }
         _ => {
             drop(data);
             for child in node.children() {
@@ -1081,11 +1139,12 @@ mod tests {
             width,
             images: false,
             mermaid: false,
-            mermaid_binary: String::new(),
+            mermaid_binary: None,
             plantuml: false,
             plantuml_binary: String::new(),
             plantuml_server: None,
             theme: String::new(),
+            background: crate::terminal::Background::Dark,
             image_protocol: None,
             kitty_store: None,
             #[cfg(feature = "annotations")]
@@ -1159,10 +1218,82 @@ mod tests {
     }
 
     #[test]
+    fn code_block_fits_narrow_width() {
+        // The corners add two columns to the border, so it must not exceed the width.
+        let result = render_code_block("plain\n", "rust", &test_config(40), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 40, "got: {result:?}");
+        assert_eq!(bottom, 40, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_language_label_wider_than_border_is_truncated() {
+        // "javascript" doesn't fit a 12-column block; the top border must not
+        // grow past the bottom border and the render width.
+        let result = render_code_block("let x = 1;\n", "javascript", &test_config(12), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 12, "got: {result:?}");
+        assert_eq!(bottom, 12, "got: {result:?}");
+        assert!(result.contains(" javascr… "), "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_language_label_is_dropped_when_no_room() {
+        let result = render_code_block("x\n", "rust", &test_config(4), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
+        assert!(top <= 4, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_wide_language_label_keeps_borders_equal() {
+        // Wide (CJK) characters take two columns each in the label.
+        let result = render_code_block("x\n", "日本語", &test_config(80), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
+    }
+
+    #[test]
+    fn indented_code_block_fits_width() {
+        let result = render_code_block("plain\n", "", &test_config(40), 4);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 40, "got: {result:?}");
+        assert_eq!(bottom, 40, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_in_list_fits_width() {
+        let result = render_document("- item\n  ```\n  code\n  ```\n", None, &test_config(40)).unwrap();
+        for line in result.lines() {
+            assert!(visible_len(line) <= 40, "line too wide: {line:?}");
+        }
+    }
+
+    #[test]
+    fn code_block_keeps_max_width_on_wide_terminals() {
+        let result = render_code_block("plain\n", "", &test_config(200), 0);
+        let (top, _) = code_block_borders(&result);
+        assert_eq!(top, 62, "got: {result:?}");
+    }
+
+    #[test]
     fn code_block_has_no_trailing_empty_row() {
         let result = render_code_block("one\ntwo\n", "", &test_config(80), 0);
         let rows = result.lines().filter(|l| l.contains('│')).count();
         assert_eq!(rows, 2, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_rows_reset_colour_before_next_border() {
+        // syntect leaves the last token's colour active at the end of each line,
+        // which would tint the next row's `│` border (and any line a pager shows
+        // on its own would start in a different colour). Each row must reset.
+        let result = render_code_block("let a = \"x\";\nlet b = 1;\n", "rust", &test_config(80), 0);
+        let rows: Vec<&str> = result.lines().filter(|l| l.contains('│')).collect();
+        assert_eq!(rows.len(), 2, "got: {result:?}");
+        for row in rows {
+            assert!(row.ends_with("\x1b[0m"), "row does not reset its colour: {row:?}");
+        }
     }
 
     #[test]
@@ -1172,6 +1303,36 @@ mod tests {
         let attrs = render_document("```rust,ignore\nfn main() {}\n```\n", None, &test_config(80)).unwrap();
         assert_eq!(attrs, plain, "got: {attrs:?}");
         assert!(!attrs.contains("rust,ignore"), "got: {attrs:?}");
+    }
+
+    #[test]
+    fn mermaid_fence_language_is_case_insensitive() {
+        // Like `PlantUML`/`puml`, a `Mermaid` fence is a diagram, not a code block.
+        let mut config = test_config(80);
+        config.mermaid = true;
+        config.mermaid_binary = Some("mdcat-test-missing-mmdc".into());
+        for fence in ["mermaid", "Mermaid", "MERMAID"] {
+            let md = format!("```{fence}\ngraph TD; A-->B\n```\n");
+            let result = render_document(&md, None, &config).unwrap();
+            assert!(result.contains("Install mmdc"), "`{fence}` fence not treated as a diagram: {result:?}");
+        }
+    }
+
+    #[test]
+    fn mermaid_fence_is_a_code_block_with_mermaid_disabled() {
+        let result = render_document("```Mermaid\ngraph TD; A-->B\n```\n", None, &test_config(80)).unwrap();
+        assert!(!result.contains("Install mmdc"));
+        assert!(result.contains("Mermaid"));
+    }
+
+    #[test]
+    fn mermaid_builtin_failure_shows_reason_not_install_hint() {
+        let mut config = test_config(80);
+        config.mermaid = true;
+        let hint = diagram_hint(DiagramKind::Mermaid, "parse error at line 1\ndetails", &config);
+        assert_eq!(hint, "Mermaid diagram not rendered: parse error at line 1");
+        config.mermaid_binary = Some("mmdc".into());
+        assert!(diagram_hint(DiagramKind::Mermaid, "x", &config).contains("Install mmdc"));
     }
 
     #[test]
@@ -1263,6 +1424,20 @@ mod tests {
         let md = "Hello[^1]\n\n[^1]: The note";
         let result = render_document(md, None, &test_config(80)).unwrap();
         assert!(result.contains("Hello\x1b[2m[1]\x1b[0m"), "got: {result:?}");
+    }
+
+    #[test]
+    fn footnote_reference_in_heading_is_kept() {
+        let md = "# Title[^1]\n\n[^1]: The note";
+        let plain = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(plain.contains("  Title[1]\n"), "got: {plain:?}");
+    }
+
+    #[test]
+    fn footnote_reference_in_table_cell_is_kept() {
+        let md = "| A | B |\n|---|---|\n| x[^1] | y |\n\n[^1]: The note";
+        let plain = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(plain.contains(" x[1] "), "got: {plain:?}");
     }
 
     #[test]
@@ -1875,6 +2050,13 @@ mod tests {
                         break;
                     }
                 }
+            } else if c == '\x1b' && chars.peek() == Some(&']') {
+                // OSC (hyperlinks): skip until ST (ESC \) or BEL.
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
             } else {
                 out.push(c);
             }
@@ -1947,7 +2129,7 @@ mod tests {
     fn plantuml_falls_back_to_code_with_hint_when_binary_missing() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         let md = "```puml\nAlice -> Bob: hi\n```\n";
         let result = render_document(md, None, &config).unwrap();
         assert!(strip_ansi(&result).contains("Alice -> Bob: hi"), "{result:?}");
@@ -1958,7 +2140,7 @@ mod tests {
     fn cached_plantuml_diagram_is_shown_without_running_plantuml() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         config.image_protocol = Some("blocks".into());
         let img = image::DynamicImage::new_rgba8(4, 4);
         config.diagram_cache.insert(DiagramKind::PlantUml, "A -> B\n", Ok(std::rc::Rc::new(img)));
@@ -1971,7 +2153,7 @@ mod tests {
     fn failed_diagram_is_cached_across_renders() {
         let mut config = test_config(80);
         config.plantuml = true;
-        config.plantuml_binary = "mdcat-no-such-plantuml-binary".into();
+        config.plantuml_binary = "katt-no-such-plantuml-binary".into();
         let md = "```puml\nA -> B\n```\n";
         render_document(md, None, &config).unwrap();
         assert!(config.diagram_cache.contains(DiagramKind::PlantUml, "A -> B\n"));
@@ -1986,5 +2168,124 @@ mod tests {
         let arena = Arena::new();
         let root = parse_document(&arena, md, &Options::default());
         assert_eq!(plantuml_sources(root), vec!["A\n", "B\n", "C\n"]);
+    }
+
+    /// Render a fixture from `tests/fixtures` to plain text.
+    fn render_fixture(markdown: &str) -> String {
+        let rendered = render_document(markdown, None, &test_config(80)).unwrap();
+        strip_ansi(&rendered)
+    }
+
+    fn assert_contains_all(plain: &str, expected: &[&str]) {
+        for line in expected {
+            assert!(plain.contains(line), "missing {line:?} in:\n{plain}");
+        }
+    }
+
+    #[test]
+    fn commonmark_fixture_renders_core_syntax() {
+        let plain = render_fixture(include_str!("../../tests/fixtures/commonmark.md"));
+        assert_contains_all(&plain, &[
+            // ATX and setext headings
+            "  CommonMark\n",
+            "Headings\n──────────\n",
+            "### Level three\n",
+            "  Setext heading one\n",
+            "Setext heading two\n────────────────────\n",
+            // Soft breaks join, hard breaks don't
+            "A paragraph that spans two source lines is joined into one.\n",
+            "A hard break with a backslash\nand one with two trailing spaces\nend here.\n",
+            // Emphasis markers are consumed
+            "Emphasis, also emphasis, strong, also strong, and both at once.",
+            // Indented, fenced and tilde code blocks
+            "│ indented code block\n│ second line\n",
+            "┌ rust ─",
+            "│     println!(\"fenced with a language\");\n",
+            "│ tilde fence, no language\n",
+            // Nested block quotes with a list inside
+            "│ A quote.\n",
+            "│ │ A nested quote.\n",
+            "│ • one\n│ • two\n",
+            // Bullet, nested and ordered lists, with start numbers
+            "• Bullet with dash\n• Second bullet\n  • Nested bullet\n    • Deeper bullet\n",
+            "1. First\n2. Second\n   1. Nested ordered\n3. Third\n",
+            "7. Starts at seven\n8. Eight\n",
+            "• Loose list item\n\n  with a second paragraph.\n",
+            // Links show their destination; autolinks don't repeat it
+            "inline link (→ https://commonmark.org)",
+            "reference link (→ https://commonmark.org/help/)",
+            "collapsed reference (→ https://spec.commonmark.org/0.31.2/)",
+            "an autolink\nhttps://example.com.",
+            "[image: Alt text for a missing image]",
+            // Escapes and entities
+            "*not emphasis*, # not a heading, [not a link]",
+            "Entities: & © <tag> # ☺",
+            "Block-level HTML.",
+        ]);
+        let breaks = plain.lines().filter(|l| *l == "─".repeat(80)).count();
+        assert_eq!(breaks, 3, "{plain}");
+        for syntax in ["**", "__", "```", "~~~", "[ref]", "&amp;"] {
+            assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
+        }
+        assert!(!plain.lines().any(|l| l.starts_with('>')), "quote marker leaked into:\n{plain}");
+    }
+
+    #[test]
+    fn gfm_fixture_renders_extensions() {
+        let plain = render_fixture(include_str!("../../tests/fixtures/gfm.md"));
+        assert_contains_all(&plain, &[
+            "title: GFM fixture\n",
+            // Tables, with column alignment and inline formatting in cells
+            "│ Left        │ Center │ Right │\n",
+            "│ a           │   b    │     c │\n",
+            "│ longer cell │  code  │  bold │\n",
+            "│ link        │ struck │    42 │\n",
+            "│ Single column │\n",
+            // Task lists, nested and ordered
+            "☐ Unchecked task\n☑ Checked task\n",
+            "  ☑ Nested checked task\n",
+            "☑ Ordered task\n☐ Another ordered task\n",
+            // Strikethrough with one and two tildes
+            "Struck through and single tilde.",
+            // Extended autolinks
+            "Bare URL: https://github.com and www.example.com (→ http://www.example.com)",
+            // Footnotes in text, headings and table cells
+            "A sentence with a footnote.[1] Another with a named one.[note]",
+            "### Heading with a footnote[1]\n",
+            "│ cell[note] │ plain         │\n",
+            "[1]: The first footnote.\n",
+            "[note]: A named footnote, with  code .\n",
+        ]);
+        for syntax in ["~~", "[ ]", "[x]", "[^", "|:", "---"] {
+            assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
+        }
+    }
+
+    #[test]
+    fn loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn tight_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn list_ending_in_code_block_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n  ```\n  x\n  ```\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("┘\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn nested_loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- outer\n\n  - inner one\n\n  - inner two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• inner two\n\npara"), "got: {result:?}");
     }
 }

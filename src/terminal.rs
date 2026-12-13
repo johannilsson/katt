@@ -230,6 +230,85 @@ fn supports_kitty_graphics(reply: &[u8]) -> bool {
     reply.windows(12).any(|w| w == b"\x1b_Gi=31;OK\x1b\\")
 }
 
+/// Whether the terminal draws on a dark or a light background, which decides
+/// the colours of Mermaid diagrams and the default syntax highlighting theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Background {
+    Dark,
+    Light,
+}
+
+/// Detect the terminal background.
+///
+/// `override_` is the value of `--background`; `None` and `"auto"` both mean
+/// "detect": by asking the terminal for its background colour, then from
+/// `$COLORFGBG`, and failing both, dark.
+pub fn detect_background(override_: Option<&str>) -> Background {
+    match override_ {
+        Some("dark") => return Background::Dark,
+        Some("light") => return Background::Light,
+        _ => {}
+    }
+    query_background()
+        .or_else(|| background_from_colorfgbg(std::env::var("COLORFGBG").ok().as_deref()))
+        .unwrap_or(Background::Dark)
+}
+
+/// Ask the terminal for its background colour (OSC 11).
+///
+/// Like `query_kitty_support`, a Primary Device Attributes request follows the
+/// query, so a terminal that ignores OSC 11 doesn't make us wait out the
+/// timeout.
+#[cfg(unix)]
+fn query_background() -> Option<Background> {
+    use std::io::IsTerminal;
+
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    let reply = query_tty(
+        b"\x1b]11;?\x1b\\\x1b[c",
+        |buf| buf.ends_with(b"c") && buf.windows(3).any(|w| w == b"\x1b[?"),
+    )?;
+    parse_background_reply(&reply)
+}
+
+#[cfg(not(unix))]
+fn query_background() -> Option<Background> {
+    None
+}
+
+/// Parse an OSC 11 reply, `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` ended by BEL or ST,
+/// with one to four hex digits per channel. Backgrounds above mid luminance
+/// are light.
+fn parse_background_reply(reply: &[u8]) -> Option<Background> {
+    let s = String::from_utf8_lossy(reply);
+    let start = s.find("\x1b]11;rgb:")? + "\x1b]11;rgb:".len();
+    let rest = &s[start..];
+    let end = rest.find(['\x07', '\x1b'])?;
+    let channels = rest[..end]
+        .split('/')
+        .map(|hex| {
+            if hex.is_empty() || hex.len() > 4 {
+                return None;
+            }
+            let max = 16f64.powi(hex.len() as i32) - 1.0;
+            u16::from_str_radix(hex, 16).ok().map(|v| f64::from(v) / max)
+        })
+        .collect::<Option<Vec<f64>>>()?;
+    let [r, g, b] = channels[..] else { return None };
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    Some(if luminance > 0.5 { Background::Light } else { Background::Dark })
+}
+
+/// Read the background from `$COLORFGBG` (`fg;bg` or `fg;default;bg`), which
+/// rxvt, Konsole and others set. The background is an ANSI colour index:
+/// 7 (white) and 9–15 (the bright colours, bar bright black) are light.
+fn background_from_colorfgbg(value: Option<&str>) -> Option<Background> {
+    let bg: u8 = value?.rsplit(';').next()?.trim().parse().ok()?;
+    Some(if bg == 7 || (9..=15).contains(&bg) { Background::Light } else { Background::Dark })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +321,47 @@ mod tests {
     fn auto_override_detects_from_environment() {
         let env = [("TERM", "xterm-kitty")];
         assert_eq!(detect_image_protocol_with(Some("auto"), env_of(&env)), ImageProtocol::Kitty);
+    }
+
+    #[test]
+    fn background_override_skips_detection() {
+        assert_eq!(detect_background(Some("dark")), Background::Dark);
+        assert_eq!(detect_background(Some("light")), Background::Light);
+    }
+
+    #[test]
+    fn background_reply_is_parsed() {
+        // Four hex digits per channel ended by ST (the usual reply), followed
+        // by the device attributes reply…
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62c"), Some(Background::Light));
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:1c1c/2121/1d1d\x1b\\"), Some(Background::Dark));
+        // …or ended by BEL, with two hex digits per channel.
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:f8/fa/f7\x07"), Some(Background::Light));
+        // Saturated colours are judged by luminance: green is light, blue dark.
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:00/ff/00\x07"), Some(Background::Light));
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:00/00/ff\x07"), Some(Background::Dark));
+    }
+
+    #[test]
+    fn unanswered_or_malformed_background_reply_is_ignored() {
+        // A terminal without OSC 11 only answers the device attributes request.
+        assert_eq!(parse_background_reply(b"\x1b[?62;22c"), None);
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:ffff/ffff\x1b\\"), None);
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:zz/zz/zz\x07"), None);
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:fffff/0/0\x07"), None);
+        assert_eq!(parse_background_reply(b"\x1b]11;rgb:ff/ff/ff"), None);
+        assert_eq!(parse_background_reply(b""), None);
+    }
+
+    #[test]
+    fn background_is_read_from_colorfgbg() {
+        assert_eq!(background_from_colorfgbg(Some("15;0")), Some(Background::Dark));
+        assert_eq!(background_from_colorfgbg(Some("0;15")), Some(Background::Light));
+        assert_eq!(background_from_colorfgbg(Some("0;7")), Some(Background::Light));
+        assert_eq!(background_from_colorfgbg(Some("7;8")), Some(Background::Dark));
+        assert_eq!(background_from_colorfgbg(Some("0;default;15")), Some(Background::Light));
+        assert_eq!(background_from_colorfgbg(Some("default;default")), None);
+        assert_eq!(background_from_colorfgbg(None), None);
     }
 
     #[test]
