@@ -179,15 +179,16 @@ impl Overlay {
     }
 
     /// The notes of the marks drawn since the last call, for after a paragraph.
-    pub fn take_notes(&self, indent: usize, width: usize) -> String {
+    pub fn take_notes(&self, indent: usize, config: &Config) -> String {
         let numbers = std::mem::take(&mut *self.pending_notes.borrow_mut());
         let in_block = self.in_block.borrow();
-        numbers.iter().map(|n| note(&self.marks[n - 1], in_block.contains(n), indent, width)).collect()
+        numbers.iter().map(|n| note(&self.marks[n - 1], in_block.contains(n), indent, config)).collect()
     }
 
     /// Annotations that were never drawn inline: they no longer anchor, or
     /// they sit in text that isn't rendered (code blocks, raw HTML).
-    pub fn leftovers(&self, width: usize) -> String {
+    pub fn leftovers(&self, config: &Config) -> String {
+        let width = config.width as usize;
         let drawn = self.drawn.borrow();
         let rest: Vec<&Mark> = self.marks.iter().filter(|m| !drawn.contains(&m.number)).collect();
         if rest.is_empty() {
@@ -197,7 +198,7 @@ impl Overlay {
         for m in rest {
             let why = if m.range.is_none() { "not found in document" } else { "not shown inline" };
             out.push_str(&format!("{PURPLE}[{}]\x1b[0m \x1b[2m{why}\x1b[0m\n", m.number));
-            out.push_str(&note(m, true, 0, width));
+            out.push_str(&note(m, true, 0, config));
         }
         out
     }
@@ -249,10 +250,10 @@ fn marker(number: usize, fg: &str) -> String {
 
 /// `[n] kind · source/author`, the change itself when it isn't drawn in the
 /// text (`show_change`), the comment, then its replies, in a purple bar.
-fn note(mark: &Mark, show_change: bool, indent: usize, width: usize) -> String {
+fn note(mark: &Mark, show_change: bool, indent: usize, config: &Config) -> String {
     let a = &mark.annotation;
     let prefix = format!("{}{PURPLE}┃\x1b[0m ", " ".repeat(indent));
-    let wrap_width = width.saturating_sub(indent + 2);
+    let wrap_width = (config.width as usize).saturating_sub(indent + 2);
     let mut lines = vec![format!(
         "{PURPLE}[{}]\x1b[0m \x1b[1m{}\x1b[0m \x1b[2m· {}/{} · {}\x1b[0m",
         mark.number, a.kind, a.source, a.author, a.id
@@ -261,10 +262,10 @@ fn note(mark: &Mark, show_change: bool, indent: usize, width: usize) -> String {
         lines.push(change(a));
     }
     if let Some(c) = &a.comment {
-        lines.push(markdown(c, wrap_width));
+        lines.push(markdown(c, wrap_width, config));
     }
     for r in &a.replies {
-        lines.push(format!("\x1b[2m↳ {}/{}:\x1b[0m {}", r.source, r.author, markdown(&r.body, wrap_width)));
+        lines.push(format!("\x1b[2m↳ {}/{}:\x1b[0m {}", r.source, r.author, markdown(&r.body, wrap_width, config)));
     }
     let mut out = String::new();
     for line in lines.join("\n").lines() {
@@ -286,9 +287,10 @@ fn change(a: &Annotation) -> String {
     }
 }
 
-/// A comment or reply body, which is markdown, rendered to `width` columns.
-/// Falls back to the plain text if it can't be rendered.
-fn markdown(text: &str, width: usize) -> String {
+/// A comment or reply body, which is markdown, rendered to `width` columns
+/// with the document's theme and background (`doc`), so its code and colours
+/// match the text around it. Falls back to the plain text if it can't be rendered.
+fn markdown(text: &str, width: usize, doc: &Config) -> String {
     let config = Config {
         width: width.max(20) as u16,
         images: false,
@@ -297,8 +299,8 @@ fn markdown(text: &str, width: usize) -> String {
         plantuml: false,
         plantuml_binary: String::new(),
         plantuml_server: None,
-        theme: "base16-ocean.dark".into(),
-        background: crate::terminal::Background::Dark,
+        theme: doc.theme.clone(),
+        background: doc.background,
         image_protocol: None,
         kitty_store: None,
         annotations: false,
@@ -375,6 +377,10 @@ mod tests {
     }
 
     fn render(md: &str, annotations: Vec<Annotation>) -> String {
+        render_on(md, annotations, "", crate::terminal::Background::Dark)
+    }
+
+    fn render_on(md: &str, annotations: Vec<Annotation>, theme: &str, background: crate::terminal::Background) -> String {
         let config = Config {
             width: 200,
             images: false,
@@ -383,8 +389,8 @@ mod tests {
             plantuml: false,
             plantuml_binary: String::new(),
             plantuml_server: None,
-            theme: String::new(),
-            background: crate::terminal::Background::Dark,
+            theme: theme.into(),
+            background,
             image_protocol: None,
             kitty_store: None,
             annotations: true,
@@ -411,6 +417,27 @@ mod tests {
         assert!(out.contains("one") && out.contains("two"), "{out:?}");
         let list = out.lines().filter(|l| l.contains("one") || l.contains("two")).count();
         assert_eq!(list, 2, "{out:?}");
+    }
+
+    #[test]
+    fn comments_follow_the_documents_theme() {
+        // A light terminal gets the light theme in the document; a comment's code
+        // must not stay on the dark one, or it is unreadable beside the text.
+        use crate::terminal::Background;
+        let code = "```rust\nlet x = 1;\n```";
+        let highlighted = |theme: &str, background| {
+            let mut a = ann(AnnotationKind::Comment, "Body", None, None);
+            a.comment = Some(code.into());
+            let out = render_on("Body.\n", vec![a], theme, background);
+            let doc = render_on(&format!("{code}\n"), Vec::new(), theme, background);
+            let row = |s: &str| s.lines().find(|l| l.contains("let")).map(|l| l[l.find('│').unwrap()..].to_string());
+            (row(&out), row(&doc))
+        };
+        let (light_note, light_doc) = highlighted("base16-ocean.light", Background::Light);
+        let (dark_note, _) = highlighted("base16-ocean.dark", Background::Dark);
+        assert!(light_note.is_some(), "no code row in the note");
+        assert_eq!(light_note, light_doc, "the note's code is not highlighted like the document's");
+        assert_ne!(light_note, dark_note, "the note ignores the theme");
     }
 
     #[test]

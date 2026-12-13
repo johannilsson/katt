@@ -34,7 +34,7 @@ pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config)
     render_node(root, &mut output, base_dir, config, 0, false)?;
     #[cfg(feature = "annotations")]
     if let Some(overlay) = &config.overlay {
-        output.push_str(&overlay.leftovers(config.width as usize));
+        output.push_str(&overlay.leftovers(config));
     }
     Ok(output)
 }
@@ -172,7 +172,7 @@ fn render_node<'a>(
             output.push_str(&format!("{prefix}{wrapped}\n"));
             #[cfg(feature = "annotations")]
             if let Some(overlay) = &config.overlay {
-                output.push_str(&overlay.take_notes(indent, config.width as usize));
+                output.push_str(&overlay.take_notes(indent, config));
             }
             if !in_tight_list {
                 output.push('\n');
@@ -340,7 +340,7 @@ fn push_block_notes(sourcepos: comrak::nodes::Sourcepos, output: &mut String, in
     let Some(overlay) = &config.overlay else { return };
     let Some((start, end)) = overlay.byte_range(sourcepos) else { return };
     overlay.claim_block(start, end);
-    let notes = overlay.take_notes(indent, config.width as usize);
+    let notes = overlay.take_notes(indent, config);
     if notes.is_empty() {
         return;
     }
