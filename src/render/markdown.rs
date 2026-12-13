@@ -238,7 +238,10 @@ fn render_node<'a>(
                 drop(child_data);
                 render_list_item(child, output, base_dir, config, indent, tight, &bullet)?;
             }
-            if !in_tight_list {
+            // Separate the list from what follows with one blank line. The last
+            // item's last block (a loose paragraph, a code block, a nested list)
+            // may already have ended with one; don't add a second.
+            if !in_tight_list && !output.ends_with("\n\n") {
                 output.push('\n');
             }
         }
@@ -511,6 +514,37 @@ fn code_block_lang(info: &str) -> &str {
         .unwrap_or("")
 }
 
+/// The language label shown in a code block's top border, as ` lang `.
+///
+/// The label must fit within the border's `inner` width, or the top border
+/// would be wider than the bottom one (and the terminal). A language that is
+/// too long is cut short with `…`; with no room for even that, there's no label.
+fn code_block_label(lang: &str, inner: usize) -> String {
+    if lang.is_empty() {
+        return String::new();
+    }
+    // One space either side of the language.
+    let room = inner.saturating_sub(2);
+    if display_width(lang) <= room {
+        return format!(" {lang} ");
+    }
+    if room < 2 {
+        return String::new();
+    }
+    let mut cut = String::new();
+    let mut used = 0;
+    for ch in lang.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        // Leave one column for the ellipsis.
+        if used + w > room - 1 {
+            break;
+        }
+        cut.push(ch);
+        used += w;
+    }
+    format!(" {cut}… ")
+}
+
 fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
     // The trailing newline would otherwise render as an extra empty row, and a
     // trailing CR (from CRLF files) would be printed before the closing reset.
@@ -522,15 +556,18 @@ fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> 
     // Leave room for the two corner characters so the border fits in `width`.
     let inner = width.saturating_sub(2).min(60);
     let line = "─".repeat(inner);
-    let lang_label = if lang.is_empty() { String::new() } else { format!(" {lang} ") };
+    let lang_label = code_block_label(lang, inner);
     // The label replaces part of the top border so both borders are equally wide.
-    let top_line = "─".repeat(inner.saturating_sub(lang_label.chars().count()));
+    let top_line = "─".repeat(inner.saturating_sub(display_width(&lang_label)));
 
     let pad = " ".repeat(indent);
     let mut out = String::new();
     out.push_str(&format!("{pad}\x1b[2m┌{lang_label}{top_line}┐\x1b[0m\n"));
     for line_str in highlighted.lines() {
-        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\n"));
+        // Reset at the end of each row: the highlighter leaves the last token's
+        // colour active, which would otherwise tint the next row's border.
+        let line_str = line_str.strip_suffix("\x1b[0m").unwrap_or(line_str);
+        out.push_str(&format!("{pad}\x1b[2m│\x1b[0m {line_str}\x1b[0m\n"));
     }
     out.push_str(&format!("{pad}\x1b[2m└{line}┘\x1b[0m\n\n"));
     out
@@ -1144,6 +1181,33 @@ mod tests {
     }
 
     #[test]
+    fn code_block_language_label_wider_than_border_is_truncated() {
+        // "javascript" doesn't fit a 12-column block; the top border must not
+        // grow past the bottom border and the render width.
+        let result = render_code_block("let x = 1;\n", "javascript", &test_config(12), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, 12, "got: {result:?}");
+        assert_eq!(bottom, 12, "got: {result:?}");
+        assert!(result.contains(" javascr… "), "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_language_label_is_dropped_when_no_room() {
+        let result = render_code_block("x\n", "rust", &test_config(4), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
+        assert!(top <= 4, "got: {result:?}");
+    }
+
+    #[test]
+    fn code_block_wide_language_label_keeps_borders_equal() {
+        // Wide (CJK) characters take two columns each in the label.
+        let result = render_code_block("x\n", "日本語", &test_config(80), 0);
+        let (top, bottom) = code_block_borders(&result);
+        assert_eq!(top, bottom, "got: {result:?}");
+    }
+
+    #[test]
     fn indented_code_block_fits_width() {
         let result = render_code_block("plain\n", "", &test_config(40), 4);
         let (top, bottom) = code_block_borders(&result);
@@ -1194,6 +1258,19 @@ mod tests {
         assert_eq!(expand_tabs("abc\n\tx", 4), "abc\n    x");
         assert_eq!(expand_tabs("日本\tx", 4), "日本    x");
         assert_eq!(expand_tabs("no tabs", 4), "no tabs");
+    }
+
+    #[test]
+    fn code_block_rows_reset_colour_before_next_border() {
+        // syntect leaves the last token's colour active at the end of each line,
+        // which would tint the next row's `│` border (and any line a pager shows
+        // on its own would start in a different colour). Each row must reset.
+        let result = render_code_block("let a = \"x\";\nlet b = 1;\n", "rust", &test_config(80), 0);
+        let rows: Vec<&str> = result.lines().filter(|l| l.contains('│')).collect();
+        assert_eq!(rows.len(), 2, "got: {result:?}");
+        for row in rows {
+            assert!(row.ends_with("\x1b[0m"), "row does not reset its colour: {row:?}");
+        }
     }
 
     #[test]
@@ -2159,5 +2236,33 @@ mod tests {
         for syntax in ["~~", "[ ]", "[x]", "[^", "|:", "---"] {
             assert!(!plain.contains(syntax), "{syntax:?} leaked into:\n{plain}");
         }
+    }
+
+    #[test]
+    fn loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn tight_list_is_followed_by_a_single_blank_line() {
+        let md = "- one\n- two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• two\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn list_ending_in_code_block_is_followed_by_a_single_blank_line() {
+        let md = "- one\n\n  ```\n  x\n  ```\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("┘\n\npara"), "got: {result:?}");
+    }
+
+    #[test]
+    fn nested_loose_list_is_followed_by_a_single_blank_line() {
+        let md = "- outer\n\n  - inner one\n\n  - inner two\n\npara\n";
+        let result = strip_ansi(&render_document(md, None, &test_config(80)).unwrap());
+        assert!(result.contains("• inner two\n\npara"), "got: {result:?}");
     }
 }
