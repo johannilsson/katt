@@ -78,8 +78,8 @@ enum Commands {
     },
     /// Generate shell completions
     Completions {
-        #[arg(value_parser = ["bash", "zsh", "fish", "powershell"])]
-        shell: String,
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
     },
 }
 
@@ -113,8 +113,7 @@ fn main() -> Result<()> {
 
     match &cli.command {
         Some(Commands::Completions { shell }) => {
-            completions::print_completions(shell);
-            Ok(())
+            completions::write(*shell, &mut std::io::stdout())
         }
         Some(Commands::Render { files }) => {
             let files = files.clone();
@@ -256,15 +255,57 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
 }
 
 mod completions {
-    pub fn print_completions(shell: &str) {
-        // TODO: implement via clap_complete
-        eprintln!("Completions for {shell} not yet implemented");
+    use clap::CommandFactory;
+    use std::io::Write;
+
+    /// Write the completion script for `shell` to `out`.
+    pub fn write(shell: clap_complete::Shell, out: &mut impl Write) -> anyhow::Result<()> {
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut super::Cli::command(), "katt", &mut script);
+        out.write_all(&script)?;
+        out.flush()?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completion_script(shell: clap_complete::Shell) -> String {
+        let mut out = Vec::new();
+        completions::write(shell, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn completions_are_generated_for_every_shell() {
+        use clap::ValueEnum;
+        for shell in clap_complete::Shell::value_variants() {
+            let script = completion_script(*shell);
+            assert!(script.contains("katt"), "{shell}: {script}");
+            assert!(script.contains("no-mermaid"), "{shell} script lacks --no-mermaid");
+        }
+    }
+
+    #[test]
+    fn bash_completions_offer_flags_and_choices() {
+        let script = completion_script(clap_complete::Shell::Bash);
+        assert!(script.contains("complete -F _katt"), "{script}");
+        for word in ["--pager", "--width", "--image-protocol", "completions", "kitty"] {
+            assert!(script.contains(word), "missing {word}");
+        }
+    }
+
+    #[test]
+    fn completions_subcommand_parses_known_shells_and_rejects_others() {
+        let cli = Cli::try_parse_from(["katt", "completions", "zsh"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Completions { shell: clap_complete::Shell::Zsh })
+        ));
+        assert!(Cli::try_parse_from(["katt", "completions", "tcsh"]).is_err());
+    }
 
     #[test]
     fn width_flag_takes_precedence_over_columns() {
