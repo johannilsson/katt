@@ -689,6 +689,39 @@ fn fit_column_widths(rows: &[Vec<String>], mut widths: Vec<usize>, total: usize)
     Some(widths)
 }
 
+/// Byte length of the longest prefix of `s` that fits in `width` display
+/// columns, but always at least one character so breaking makes progress.
+fn width_prefix_end(s: &str, width: usize) -> usize {
+    let mut taken = 0usize;
+    let mut end = 0usize;
+    for (i, ch) in s.char_indices() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if taken + cw > width && end > 0 {
+            break;
+        }
+        taken += cw;
+        end = i + ch.len_utf8();
+    }
+    end
+}
+
+/// Split a plain word wider than `width` into pieces that each fit. Words
+/// carrying escape sequences (styles, links, code spans) are kept whole, as
+/// breaking one could cut a sequence in half.
+fn hard_break(word: &str, width: usize) -> Vec<&str> {
+    if word.contains('\x1b') || visible_len(word) <= width {
+        return vec![word];
+    }
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while !rest.is_empty() {
+        let end = width_prefix_end(rest, width);
+        pieces.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    pieces
+}
+
 /// Word-wrap a table cell to `width` display columns, hard-breaking words that
 /// are wider than the column. Always returns at least one line.
 fn wrap_cell(text: &str, width: usize) -> Vec<String> {
@@ -706,16 +739,7 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
                 lines.push(std::mem::take(&mut current));
                 current_w = 0;
             }
-            let mut taken = 0usize;
-            let mut end = 0usize;
-            for (i, ch) in word.char_indices() {
-                let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if taken + cw > width && end > 0 {
-                    break;
-                }
-                taken += cw;
-                end = i + ch.len_utf8();
-            }
+            let end = width_prefix_end(word, width);
             lines.push(word[..end].to_string());
             word = &word[end..];
             w = display_width(word);
@@ -990,7 +1014,10 @@ fn word_wrap(text: &str, width: usize, indent: usize) -> String {
             result.push_str(&" ".repeat(indent));
             line_len = 0;
         }
-        for word in split_words(segment) {
+        // A word wider than the line (e.g. CJK text without spaces) would
+        // overflow the terminal; break it into pieces that fit.
+        let words = split_words(segment).into_iter().flat_map(|w| hard_break(w, available));
+        for word in words {
             // Approximate visible length (ignores ANSI codes)
             let word_len = visible_len(word);
             if line_len == 0 {
@@ -1519,6 +1546,35 @@ mod tests {
         let wrapped = word_wrap(text, 40, 0);
         assert!(wrapped.lines().all(|l| visible_len(l) <= 40), "{wrapped:?}");
         assert_eq!(wrapped.lines().count(), 2);
+    }
+
+    #[test]
+    fn word_wrap_hard_breaks_words_wider_than_the_line() {
+        // CJK text is often written without spaces: one "word" wider than the line.
+        let text = "日本語".repeat(10);
+        let wrapped = word_wrap(&text, 20, 0);
+        assert!(wrapped.lines().all(|l| visible_len(l) <= 20), "{wrapped:?}");
+        assert_eq!(wrapped.replace('\n', ""), text);
+
+        // 28 columns available after the indent: 45 x's break into 28 + 17.
+        let wrapped = word_wrap(&format!("ab {} cd", "x".repeat(45)), 30, 2);
+        assert_eq!(wrapped, format!("ab\n  {}\n  {} cd", "x".repeat(28), "x".repeat(17)));
+    }
+
+    #[test]
+    fn word_wrap_leaves_styled_long_words_whole() {
+        // Breaking inside escape sequences would corrupt them; keep such words intact.
+        let word = format!("\x1b[1m{}\x1b[22m", "y".repeat(30));
+        assert_eq!(word_wrap(&word, 20, 0), word);
+    }
+
+    #[test]
+    fn long_unspaced_paragraph_fits_within_width() {
+        let md = format!("{}\n\n- {}\n", "日本語".repeat(10), "z".repeat(50));
+        let out = render_document(&md, None, &test_config(24)).unwrap();
+        for line in out.lines() {
+            assert!(visible_len(line) <= 24, "line too wide: {line:?}");
+        }
     }
 
     #[test]
