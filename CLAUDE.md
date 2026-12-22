@@ -30,23 +30,24 @@ cargo test
 
 ## Architecture
 
-`katt` is a terminal markdown renderer. The data flow is:
+`katt` is a terminal renderer for markdown, and for SVG, Mermaid and PlantUML files. The data flow is:
 
 ```
 files/stdin → input::collect() → [Source] → render::render_all() → ANSI string → pager or stdout
 ```
 
-**`src/input.rs`** — Collects input sources from file paths or stdin into `Source` structs (name, content, base_dir for resolving relative image paths).
+**`src/input.rs`** — Collects input sources from file paths or stdin into `Source` structs (name, content, base_dir for resolving relative image paths). `Source::kind()` picks the renderer: by file extension, or by sniffing for SVG on stdin. `reload()` keeps the last content of a file it can't read and marks it `stale`.
 
 **`src/render/`** — The rendering pipeline:
-- `mod.rs` — `Config` struct passed through the whole pipeline; `render_all()` joins multiple sources with separator lines
+- `mod.rs` — `Config` struct passed through the whole pipeline; `render_all()` joins multiple sources with separator lines and dispatches each by its `SourceKind`
 - `markdown.rs` — Core: walks the `comrak` AST recursively via `render_node()` / `render_inline()`. Dispatches to specialized renderers for code blocks (mermaid, PlantUML or syntax-highlighted), images, links, tables
 - `code.rs` — Syntax highlighting via `syntect`
 - `images.rs` — Image loading (local/SVG/remote) + `rasterize_svg()` (resvg → tiny-skia → DynamicImage) + `render_dynamic_image()` (viuer). **Note:** viuer prints directly to stdout — it cannot be captured to a string. The function returns `Ok(String::new())` after viuer has already printed.
+- `svg.rs` — SVG files (`katt *.svg`): sizing (8 CSS px per column), backing for drawings that blend into the background, and `adapt_css()`, which resolves `var()` and `prefers-color-scheme` because resvg doesn't support them (also used for SVG images in markdown; see ADR-0007).
 - `mermaid.rs` — Built-in by default: `mermaid-rs-renderer` (pure Rust) → SVG with a transparent background → `images::rasterize_svg()` at 3× scale. If the built-in renderer rejects a diagram and `mmdc` is on PATH, it tries `mmdc`. `--mermaid-binary` / `MMDC_PATH` renders every diagram with `mmdc` instead (temp `.mmd` → `mmdc -b transparent -s 3` → PNG). If rendering fails, the diagram becomes a code block with the reason (see ADR-0006).
 - `plantuml.rs` — Shells out to `plantuml -tpng -pipe` (source on stdin, PNG on stdout; `@startuml`/`@enduml` added if missing). Handles ` ```plantuml ` and ` ```puml ` fences. `prerender()` batches all uncached diagrams of a document into one `plantuml` run (`-pipedelimitor`/`-pipeNoStderr`), falling back to one run per diagram if the output can't be split (see ADR-0004).
 - `plantuml_server.rs` — `--plantuml-server`: `GET <base>/png/<encoded>` (deflate + PlantUML base64), `skinparam dpi 192` injected for `@startuml`. `ServerError::Diagram` (server rejected it) vs `Unavailable` (fall back to local `plantuml`; server marked down for the run). HTTP via `ureq` behind the default `plantuml-server` feature (see ADR-0005).
-- `diagrams.rs` — `DiagramCache` (source → image or error, shared by every clone of `Config`, so pager re-renders don't render diagrams again) and `display_diagram()` (natural-size display).
+- `diagrams.rs` — `DiagramCache` (source → image or error, shared by every clone of `Config`, so pager re-renders don't render diagrams again; `render_all()` prunes entries the last render didn't use) and `display_diagram()` (natural-size display).
 - `links.rs` — OSC 8 hyperlink escape sequences
 
 **`src/terminal.rs`** — Terminal width/height detection, TTY check, background detection (OSC 11 query, then `$COLORFGBG`, then dark; `--background` overrides), and image protocol detection. Protocol priority: Kitty (`$TERM=xterm-kitty`) → iTerm2/WezTerm (`$TERM_PROGRAM`) → Unicode blocks fallback. Overridable via `--image-protocol`.

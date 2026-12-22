@@ -49,7 +49,7 @@ fn plantuml_sources<'a>(root: &'a AstNode<'a>) -> Vec<String> {
 
 /// Render a diagram block as an image (cached), or as its source with a hint
 /// if it can't be rendered.
-fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize) -> String {
+pub(super) fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize) -> String {
     let result = config.diagram_cache.get_or_render(kind, code, || match kind {
         DiagramKind::Mermaid => render_mermaid(code, config),
         DiagramKind::PlantUml => render_plantuml(code, config),
@@ -75,7 +75,13 @@ fn diagram_hint(kind: DiagramKind, error: &str, config: &Config) -> String {
             format!("Mermaid diagram not rendered: {reason}")
         }
         DiagramKind::Mermaid => "Install mmdc to render Mermaid diagrams: npm install -g @mermaid-js/mermaid-cli".into(),
-        DiagramKind::PlantUml => "Install plantuml to render PlantUML diagrams: https://plantuml.com/download".into(),
+        DiagramKind::PlantUml if error.contains("not found on PATH") => {
+            "Install plantuml to render PlantUML diagrams: https://plantuml.com/download".into()
+        }
+        DiagramKind::PlantUml => {
+            let reason = error.lines().next().unwrap_or_default();
+            format!("PlantUML diagram not rendered: {}", sanitize_control_chars(reason))
+        }
     }
 }
 
@@ -545,7 +551,7 @@ fn code_block_label(lang: &str, inner: usize) -> String {
     format!(" {cut}… ")
 }
 
-fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
+pub(super) fn render_code_block(code: &str, lang: &str, config: &Config, indent: usize) -> String {
     // The trailing newline would otherwise render as an extra empty row, and a
     // trailing CR (from CRLF files) would be printed before the closing reset.
     // Tabs are expanded here: the terminal would measure tab stops from the screen
@@ -911,7 +917,7 @@ fn decode_entity(name: &str) -> Option<char> {
 /// Replace terminal control characters with U+FFFD so document content can't
 /// inject escape sequences (clear screen, retitle window, OSC 52 clipboard
 /// writes, fake hyperlinks, ...). Tab, line feed and carriage return are kept.
-fn sanitize_control_chars(s: &str) -> String {
+pub(super) fn sanitize_control_chars(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\t' | '\n' | '\r' => c,
@@ -1093,20 +1099,7 @@ mod tests {
     use crate::render::Config;
 
     fn test_config(width: u16) -> Config {
-        Config {
-            width,
-            images: false,
-            mermaid: false,
-            mermaid_binary: None,
-            plantuml: false,
-            plantuml_binary: String::new(),
-            plantuml_server: None,
-            theme: String::new(),
-            background: crate::terminal::Background::Dark,
-            image_protocol: None,
-            kitty_store: None,
-            diagram_cache: Default::default(),
-        }
+        Config::for_tests(width)
     }
 
     fn code_block_borders(result: &str) -> (usize, usize) {
@@ -2124,6 +2117,17 @@ mod tests {
         let result = render_document("```plantuml\nA -> B\n```\n", None, &config).unwrap();
         assert!(!result.contains("Install plantuml"), "{result:?}");
         assert!(!strip_ansi(&result).contains("A -> B"), "{result:?}");
+    }
+
+    #[test]
+    fn plantuml_hint_only_asks_to_install_it_if_it_is_missing() {
+        let config = test_config(80);
+        let hint = |error| diagram_hint(DiagramKind::PlantUml, error, &config);
+        assert!(hint("'plantuml' not found on PATH").starts_with("Install plantuml"));
+        assert_eq!(
+            hint("plantuml failed: ERROR 1 Syntax Error?\nmore"),
+            "PlantUML diagram not rendered: plantuml failed: ERROR 1 Syntax Error?"
+        );
     }
 
     #[test]

@@ -16,10 +16,11 @@ mod watch;
     name = "katt",
     about = "Cat for markdown - render formatted markdown in the terminal",
     version,
-    after_help = "Examples:\n  katt README.md\n  katt --pager README.md\n  cat README.md | katt"
+    after_help = "Examples:\n  katt README.md\n  katt --pager README.md\n  cat README.md | katt\n  katt --pager diagrams/*.svg flow.mmd"
 )]
 struct Cli {
-    /// Files to render (reads from stdin if omitted)
+    /// Files to render: Markdown, SVG (.svg), Mermaid (.mmd) or PlantUML (.puml).
+    /// Reads Markdown or SVG from stdin if omitted
     files: Vec<PathBuf>,
 
     #[command(subcommand)]
@@ -72,7 +73,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Render markdown files (default behavior)
+    /// Render files (default behavior)
     Render {
         files: Vec<PathBuf>,
     },
@@ -188,7 +189,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
             let file_changed = watcher.as_mut().is_some_and(|w| w.changed());
             let width = rerender_width(width_pinned, rendered_width, term_cols, file_changed)?;
             if file_changed {
-                input::reload(&mut sources).ok()?;
+                input::reload(&mut sources);
             }
             let store = Rc::new(RefCell::new(render::KittyImageStore::new()));
             let config = render::Config {
@@ -241,7 +242,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
             let width =
                 rerender_width(width_pinned, rendered_width, terminal::width(), file_changed)?;
             if file_changed {
-                input::reload(&mut sources).ok()?;
+                input::reload(&mut sources);
             }
             let config = render::Config { width, ..render_config.clone() };
             let rendered = render::render_all(&sources, &config).ok()?;

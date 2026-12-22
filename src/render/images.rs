@@ -1,12 +1,14 @@
 use anyhow::{bail, Context, Result};
+use resvg::usvg::Tree;
 use image::{DynamicImage, GenericImageView};
 use std::path::Path;
 use crate::render::Config;
-use crate::terminal::{detect_image_protocol, ImageProtocol};
+use crate::render::svg;
+use crate::terminal::{detect_image_protocol, Background, ImageProtocol};
 
 /// Render an image (by URL or file path) to an ANSI/terminal-graphics string.
 pub fn render_image(url: &str, _alt: &str, base_dir: Option<&Path>, config: &Config) -> Result<String> {
-    let img = load_image(url, base_dir)?;
+    let img = load_image(url, base_dir, config.background)?;
     let (img_px_w, _) = img.dimensions();
     let cell_px = crate::terminal::cell_pixel_width();
     let natural_cols = img_px_w / cell_px.max(1);
@@ -134,17 +136,17 @@ fn blocks_encode(img: &DynamicImage, max_cols: u32) -> String {
 }
 
 /// Load an image from a file path or URL.
-fn load_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> {
+fn load_image(url: &str, base_dir: Option<&Path>, background: Background) -> Result<DynamicImage> {
     if url.starts_with("http://") || url.starts_with("https://") {
         load_remote_image(url)
     } else if url.starts_with("data:") {
         bail!("data: URI images not yet supported")
     } else {
-        load_local_image(url, base_dir)
+        load_local_image(url, base_dir, background)
     }
 }
 
-fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> {
+fn load_local_image(url: &str, base_dir: Option<&Path>, background: Background) -> Result<DynamicImage> {
     let path = url.strip_prefix("file://").unwrap_or(url);
     let path = Path::new(path);
 
@@ -159,7 +161,11 @@ fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> 
     if resolved.extension().map(|e| e.eq_ignore_ascii_case("svg")).unwrap_or(false) {
         let data = std::fs::read(&resolved)
             .with_context(|| format!("failed to read SVG '{}'", resolved.display()))?;
-        rasterize_svg(&data, 1.0)
+        // SVG text is UTF-8 almost without exception; anything else (such as
+        // compressed SVG) goes to the parser untouched.
+        let adapted = std::str::from_utf8(&data).map(|text| svg::adapt_css(text, background));
+        let data = adapted.as_ref().map_or(data.as_slice(), |text| text.as_bytes());
+        rasterize_tree(&parse_svg(data, background)?, 1.0)
     } else {
         image::open(&resolved)
             .with_context(|| format!("failed to open image '{}'", resolved.display()))
@@ -202,8 +208,19 @@ fn pick_family(installed: &[String], preferred: &[&str]) -> Option<String> {
 /// Rasterize an SVG at `scale` times its natural size. Diagrams use a scale
 /// above 1 so they stay sharp on HiDPI terminals (see ADR-0003).
 pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
-    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
-    use resvg::tiny_skia::{Pixmap, Transform};
+    rasterize_tree(&parse_svg_with(svg_data, None)?, scale)
+}
+
+/// Parse an SVG, giving `currentColor` a colour that is readable on the
+/// terminal background unless the SVG sets one itself.
+pub fn parse_svg(svg_data: &[u8], background: Background) -> Result<Tree> {
+    let (ink, _) = svg::surrounding_colors(background);
+    // As a style sheet, the colour would beat a `color` attribute.
+    parse_svg_with(svg_data, (!svg::has_color_attribute(svg_data)).then_some(ink))
+}
+
+fn parse_svg_with(svg_data: &[u8], color: Option<&str>) -> Result<Tree> {
+    use resvg::usvg::{FontdbResolver, Options, Resolvers};
     use std::sync::LazyLock;
 
     // Loading system fonts scans every font file, so do it once per run (and
@@ -211,8 +228,16 @@ pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
     static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(system_fonts));
 
     let resolvers = Resolvers { font: &*FONTS, ..Resolvers::default() };
-    let tree = Tree::from_data(svg_data, &Options::default(), &resolvers)
-        .context("failed to parse SVG")?;
+    let mut options = Options::default();
+    if let Some(color) = color {
+        options.style_sheet = Some(format!("svg{{color:{color}}}"));
+    }
+    Tree::from_data(svg_data, &options, &resolvers).context("failed to parse SVG")
+}
+
+/// Rasterize a parsed SVG at `scale` times its natural size.
+pub fn rasterize_tree(tree: &Tree, scale: f32) -> Result<DynamicImage> {
+    use resvg::tiny_skia::{Pixmap, Transform};
 
     let size = tree.size();
     let width = (size.width() * scale).ceil() as u32;
@@ -221,7 +246,7 @@ pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
     let mut pixmap = Pixmap::new(width, height)
         .context("failed to create pixmap")?;
 
-    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    resvg::render(tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
 
     // tiny-skia stores premultiplied alpha; the image crate expects straight.
     let mut rgba_data = Vec::with_capacity(pixmap.data().len());

@@ -38,6 +38,30 @@ pub fn is_plantuml_lang(lang: &str) -> bool {
     matches!(lang.to_ascii_lowercase().as_str(), "plantuml" | "puml")
 }
 
+/// The diagrams in a PlantUML file: each `@startXXX`..`@endXXX` block, or the
+/// whole file if it has none. Text outside the blocks is ignored, as PlantUML
+/// does.
+pub fn split_diagrams(source: &str) -> Vec<String> {
+    let mut diagrams: Vec<String> = Vec::new();
+    let mut inside = false;
+    for line in source.lines() {
+        let tag = line.trim_start().to_ascii_lowercase();
+        if !inside && tag.starts_with("@start") {
+            inside = true;
+            diagrams.push(String::new());
+        }
+        if let (true, Some(diagram)) = (inside, diagrams.last_mut()) {
+            diagram.push_str(line);
+            diagram.push('\n');
+        }
+        inside &= !tag.starts_with("@end");
+    }
+    if diagrams.is_empty() {
+        diagrams.push(source.to_string());
+    }
+    diagrams
+}
+
 /// Render one PlantUML diagram to an image.
 /// Requires `plantuml` to be available on PATH (or `config.plantuml_binary`).
 pub fn render_plantuml(source: &str, config: &Config) -> Result<DynamicImage> {
@@ -281,6 +305,18 @@ mod tests {
         assert!(!is_plantuml_lang("mermaid"));
         assert!(!is_plantuml_lang("uml"));
         assert!(!is_plantuml_lang(""));
+    }
+
+    #[test]
+    fn splits_a_file_into_its_diagrams() {
+        let file = "notes\n@startuml one\nA -> B\n@enduml\n\nmore\n  @StartMindmap\n* x\n@endmindmap\n";
+        assert_eq!(
+            split_diagrams(file),
+            ["@startuml one\nA -> B\n@enduml\n", "  @StartMindmap\n* x\n@endmindmap\n"]
+        );
+        // Without tags, or an end tag, nothing is lost.
+        assert_eq!(split_diagrams("A -> B\n"), ["A -> B\n"]);
+        assert_eq!(split_diagrams("@startuml\nA -> B"), ["@startuml\nA -> B\n"]);
     }
 
     #[test]

@@ -2,10 +2,12 @@ use anyhow::Result;
 use image::DynamicImage;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::render::Config;
 use crate::render::images::render_dynamic_image;
+use crate::render::svg::SvgResult;
 
 /// Which kind of diagram (and so which renderer) a code block is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,7 +19,52 @@ pub enum DiagramKind {
 /// Outcome of rendering one diagram: the image, or an error message.
 pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 
-/// Rendered diagrams, keyed by kind and source text.
+/// Rendered results that a document's re-renders share. Cloning shares the store.
+pub struct RenderCache<K, V> {
+    /// Each result, and whether it was used since the last `prune`.
+    entries: Rc<RefCell<HashMap<K, (V, bool)>>>,
+}
+
+impl<K, V> Clone for RenderCache<K, V> {
+    fn clone(&self) -> Self {
+        Self { entries: Rc::clone(&self.entries) }
+    }
+}
+
+impl<K, V> Default for RenderCache<K, V> {
+    fn default() -> Self {
+        Self { entries: Rc::default() }
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> RenderCache<K, V> {
+    fn contains(&self, key: &K) -> bool {
+        self.entries.borrow().contains_key(key)
+    }
+
+    fn insert(&self, key: K, value: V) {
+        self.entries.borrow_mut().insert(key, (value, true));
+    }
+
+    /// The result for `key`, made with `render` if it isn't there yet.
+    pub fn get_or_insert_with(&self, key: K, render: impl FnOnce() -> V) -> V {
+        if let Some((value, used)) = self.entries.borrow_mut().get_mut(&key) {
+            *used = true;
+            return value.clone();
+        }
+        let value = render();
+        self.insert(key, value.clone());
+        value
+    }
+
+    /// Drop the results that weren't used since the last call.
+    fn prune(&self) {
+        self.entries.borrow_mut().retain(|_, (_, used)| std::mem::take(used));
+    }
+}
+
+/// Rendered diagrams, keyed by kind and source text, and SVG files, keyed by
+/// content and terminal width.
 ///
 /// Rendering a diagram can mean starting an external process (`mmdc`, or a
 /// JVM for `plantuml`), which is slow. The pager re-renders the whole document on
@@ -29,7 +76,8 @@ pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 /// the original sees the same cache.
 #[derive(Clone, Default)]
 pub struct DiagramCache {
-    entries: Rc<RefCell<HashMap<(DiagramKind, String), DiagramResult>>>,
+    diagrams: RenderCache<(DiagramKind, String), DiagramResult>,
+    pub svgs: RenderCache<(String, u16), SvgResult>,
     /// Set once the PlantUML server has proved unreachable, so later diagrams
     /// go straight to the local `plantuml` instead of waiting on it again.
     plantuml_server_down: Rc<Cell<bool>>,
@@ -45,11 +93,11 @@ impl DiagramCache {
     }
 
     pub fn contains(&self, kind: DiagramKind, source: &str) -> bool {
-        self.entries.borrow().contains_key(&(kind, source.to_string()))
+        self.diagrams.contains(&(kind, source.to_string()))
     }
 
     pub fn insert(&self, kind: DiagramKind, source: &str, result: DiagramResult) {
-        self.entries.borrow_mut().insert((kind, source.to_string()), result);
+        self.diagrams.insert((kind, source.to_string()), result);
     }
 
     /// Return the cached result for `source`, rendering it with `render` on a
@@ -60,16 +108,20 @@ impl DiagramCache {
         source: &str,
         render: impl FnOnce() -> Result<DynamicImage>,
     ) -> DiagramResult {
-        let key = (kind, source.to_string());
-        if let Some(result) = self.entries.borrow().get(&key) {
-            return result.clone();
-        }
-        let result = render().map(Rc::new).map_err(|e| format!("{e:#}"));
-        if let Err(e) = &result {
-            eprintln!("katt: {} render failed: {e}", kind.name());
-        }
-        self.entries.borrow_mut().insert(key, result.clone());
-        result
+        self.diagrams.get_or_insert_with((kind, source.to_string()), || {
+            let result = render().map(Rc::new).map_err(|e| format!("{e:#}"));
+            if let Err(e) = &result {
+                eprintln!("katt: {} render failed: {e}", kind.name());
+            }
+            result
+        })
+    }
+
+    /// Drop what the last render didn't use. Every edit of a file open in the
+    /// pager is a new entry, so old versions would pile up otherwise.
+    pub fn prune(&self) {
+        self.diagrams.prune();
+        self.svgs.prune();
     }
 }
 
@@ -136,6 +188,20 @@ mod tests {
         assert!(cache.contains(DiagramKind::Mermaid, "x"));
         assert!(!cache.contains(DiagramKind::PlantUml, "x"));
         assert!(!cache.contains(DiagramKind::Mermaid, "y"));
+    }
+
+    #[test]
+    fn prune_keeps_only_what_was_used_since_the_last_one() {
+        let cache = DiagramCache::default();
+        cache.insert(DiagramKind::Mermaid, "old", Ok(Rc::new(tiny())));
+        cache.insert(DiagramKind::Mermaid, "kept", Ok(Rc::new(tiny())));
+        cache.prune();
+        assert!(cache.contains(DiagramKind::Mermaid, "old"));
+
+        cache.get_or_render(DiagramKind::Mermaid, "kept", || bail!("cached")).unwrap();
+        cache.prune();
+        assert!(!cache.contains(DiagramKind::Mermaid, "old"));
+        assert!(cache.contains(DiagramKind::Mermaid, "kept"));
     }
 
     #[test]

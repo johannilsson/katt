@@ -1,4 +1,4 @@
-//! Change detection for the pager: while paging, the markdown files are polled
+//! Change detection for the pager: while paging, the files shown are polled
 //! so edits made to them show up live.
 
 use std::fs;
@@ -98,7 +98,7 @@ mod tests {
     }
 
     fn source(path: Option<PathBuf>) -> Source {
-        Source { name: "x".into(), content: String::new(), base_dir: None, path }
+        Source { name: "x".into(), content: String::new(), base_dir: None, path, stale: None }
     }
 
     #[test]

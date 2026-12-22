@@ -14,6 +14,7 @@ highlighting, tables, inline images, and real Mermaid and PlantUML diagrams.
 katt README.md
 cat notes.md | katt
 katt --pager long-doc.md
+katt --pager diagrams/*.svg      # SVG, Mermaid and PlantUML files work too
 ```
 
 ## Features
@@ -28,6 +29,8 @@ katt --pager long-doc.md
   your terminal supports
 - **Mermaid diagrams** rendered as images, not ASCII art
 - **PlantUML diagrams** (` ```plantuml ` / ` ```puml ` fences) rendered as images too
+- **SVG, Mermaid and PlantUML files** (`.svg`, `.mmd`, `.puml`) shown directly,
+  as many as you like on one page
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
 - Word-wraps to the terminal width
 
@@ -104,6 +107,32 @@ katt only contacts a server you configure. A public server such as
 contents. Server support is a default Cargo feature (`plantuml-server`);
 build with `--no-default-features` to leave it, and its HTTP client, out.
 
+## SVG and diagram files
+
+Besides Markdown, katt shows these files directly. Pass several, of any kind, to
+get them on one page, each under its name:
+
+| Extension             | Shown as                                            |
+|-----------------------|-----------------------------------------------------|
+| `.svg`                | The image                                           |
+| `.mmd`, `.mermaid`    | The Mermaid diagram                                 |
+| `.puml`, `.plantuml`  | Every `@start…`/`@end…` diagram in the file         |
+
+```bash
+katt icons/*.svg
+katt --pager flow.mmd            # redrawn each time you save
+diagrams render flow.toml | katt # an SVG on stdin is recognised
+```
+
+SVGs follow the terminal background: `prefers-color-scheme` and `currentColor`
+work as in a browser, and a dark drawing with a transparent background gets a
+light backing on a dark terminal (and the other way round). Small icons are
+enlarged. A file that can't be drawn shows the reason, and the others are still
+shown.
+
+A PlantUML `!include` is resolved from the directory you run katt in, and the
+pager doesn't watch included files.
+
 ## Terminal support
 
 katt detects your terminal and picks an image protocol automatically:
@@ -138,7 +167,9 @@ pager, which supports `/` search. Graphics escape sequences don't survive
 that pager, so images and diagrams fall back to their alt text or source.
 
 Either pager follows the files you are reading: when one changes on disk, katt
-re-renders and keeps your scroll position. Input piped through stdin isn't
+re-renders and keeps your scroll position. If a file disappears, its last version
+stays on screen with a note. Files created after katt started, even if they would
+match a pattern like `*.svg`, aren't picked up. Input piped through stdin isn't
 watched.
 
 Both pagers also follow the terminal's size: resize the window and text, tables,
