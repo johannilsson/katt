@@ -1,3 +1,6 @@
+//! `katt`, a terminal markdown renderer: markdown in, ANSI text and inline
+//! images out, to stdout or a pager.
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::cell::RefCell;
@@ -18,6 +21,7 @@ mod watch;
     version,
     after_help = "Examples:\n  katt README.md\n  katt --pager README.md\n  cat README.md | katt"
 )]
+#[expect(clippy::struct_excessive_bools, reason = "each is a command line switch, on or off on its own")]
 struct Cli {
     /// Files to render (reads from stdin if omitted)
     files: Vec<PathBuf>,
@@ -53,8 +57,13 @@ struct Cli {
     #[arg(long, default_value = "plantuml", env = "PLANTUML_PATH")]
     plantuml_binary: String,
 
-    /// Render PlantUML via a server, e.g. http://localhost:8080 (falls back to plantuml if unreachable)
-    #[arg(long, value_name = "URL", env = "PLANTUML_SERVER")]
+    // `help` rather than a doc comment, where a bare URL would need `<>` that `--help` then shows.
+    #[arg(
+        long,
+        value_name = "URL",
+        env = "PLANTUML_SERVER",
+        help = "Render PlantUML via a server, e.g. http://localhost:8080 (falls back to plantuml if unreachable)"
+    )]
     plantuml_server: Option<String>,
 
     /// Syntax highlighting theme [default: base16-ocean.dark, or base16-ocean.light on a light background]
@@ -116,12 +125,10 @@ fn main() -> Result<()> {
             completions::write(*shell, &mut std::io::stdout())
         }
         Some(Commands::Render { files }) => {
-            let files = files.clone();
             run(files, config, pager_forced, width_pinned)
         }
         None => {
-            let files = cli.files.clone();
-            run(files, config, pager_forced, width_pinned)
+            run(&cli.files, config, pager_forced, width_pinned)
         }
     }
 }
@@ -157,7 +164,7 @@ fn rerender_width(pinned: bool, rendered: u16, terminal: u16, file_changed: bool
     (file_changed || width != rendered).then_some(width)
 }
 
-fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinned: bool) -> Result<()> {
+fn run(files: &[PathBuf], config: render::Config, use_pager: bool, width_pinned: bool) -> Result<()> {
     let mut sources = input::collect(files)?;
 
     // In the pager, keep the view in step with its files.
@@ -185,7 +192,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
         // refresh renders into a fresh store, as image ids restart at 1.
         let mut rendered_width = render_config.width;
         let mut refresh = |term_cols: u16| {
-            let file_changed = watcher.as_mut().is_some_and(|w| w.changed());
+            let file_changed = watcher.as_mut().is_some_and(watch::Watcher::changed);
             let width = rerender_width(width_pinned, rendered_width, term_cols, file_changed)?;
             if file_changed {
                 input::reload(&mut sources).ok()?;
@@ -207,7 +214,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
             cell_pixel_width: terminal::cell_pixel_width(),
             cell_pixel_height: terminal::cell_pixel_height(),
         };
-        return kitty_pager::page_with_refresh(doc, opts, &mut refresh);
+        return kitty_pager::page_with_refresh(doc, &opts, &mut refresh);
     }
 
     // The minus pager only handles CSI sequences; Kitty APC and iTerm2 OSC
@@ -237,7 +244,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
         // tables and rules are reflowed to the new width.
         let mut rendered_width = render_config.width;
         pager::show_live(rendered, || {
-            let file_changed = watcher.as_mut().is_some_and(|w| w.changed());
+            let file_changed = watcher.as_mut().is_some_and(watch::Watcher::changed);
             let width =
                 rerender_width(width_pinned, rendered_width, terminal::width(), file_changed)?;
             if file_changed {
@@ -249,7 +256,7 @@ fn run(files: Vec<PathBuf>, config: render::Config, use_pager: bool, width_pinne
             Some(rendered)
         })
     } else {
-        print!("{}", rendered);
+        print!("{rendered}");
         Ok(())
     }
 }
@@ -393,6 +400,13 @@ mod tests {
             assert_eq!(cli.background.as_deref(), Some(value));
         }
         assert!(Cli::try_parse_from(["katt", "--background", "grey"]).is_err());
+    }
+
+    #[test]
+    fn help_shows_the_plantuml_server_url_as_typed() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("e.g. http://localhost:8080 (falls back"), "{help}");
     }
 
     #[test]

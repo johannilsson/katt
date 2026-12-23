@@ -183,7 +183,7 @@ katt completions fish > ~/.config/fish/completions/katt.fish
 ```bash
 cargo build
 cargo test
-cargo clippy --all-features -- -D warnings
+cargo clippy --all-features --all-targets -- -D warnings
 cargo run -- test.md
 ```
 

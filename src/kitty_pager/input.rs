@@ -98,22 +98,22 @@ fn initial_match(matches: &[usize], top_entry: usize, direction: SearchDirection
 /// The query to run when the search prompt is submitted with `buffer`.  Like
 /// `less`, an empty buffer repeats the previous query; with no previous search
 /// there is nothing to run.
-fn submitted_query(buffer: &str, previous: &Option<SearchState>) -> Option<String> {
+fn submitted_query(buffer: &str, previous: Option<&SearchState>) -> Option<String> {
     if buffer.is_empty() {
-        previous.as_ref().map(|s| s.query.clone())
+        previous.map(|s| s.query.clone())
     } else {
         Some(buffer.to_string())
     }
 }
 
-/// Step `current` one match in `direction`, wrapping around.  `len` must be
-/// non-zero.
 /// Pops the last character; returns true when the buffer was already empty,
 /// in which case `less` abandons the search prompt.
 fn backspace_cancels(buffer: &mut String) -> bool {
     buffer.pop().is_none()
 }
 
+/// Step `current` one match in `direction`, wrapping around.  `len` must be
+/// non-zero.
 fn step_match(current: usize, len: usize, direction: SearchDirection) -> usize {
     match direction {
         SearchDirection::Forward => (current + 1) % len,
@@ -123,7 +123,7 @@ fn step_match(current: usize, len: usize, direction: SearchDirection) -> usize {
 
 /// Build the string to append to the status bar based on the current mode and
 /// search state.  Empty string means nothing extra is shown.
-fn status_suffix(mode: &InputMode, search: &Option<SearchState>) -> String {
+fn status_suffix(mode: &InputMode, search: Option<&SearchState>) -> String {
     match mode {
         InputMode::SearchInput { buffer, direction } => {
             format!("{}{buffer}_", direction.prefix())
@@ -167,8 +167,8 @@ fn cell_size_from_window(cols: u16, rows: u16, width_px: u16, height_px: u16) ->
     if cols == 0 || rows == 0 || width_px == 0 || height_px == 0 {
         return None;
     }
-    let w = width_px as u32 / cols as u32;
-    let h = height_px as u32 / rows as u32;
+    let w = u32::from(width_px) / u32::from(cols);
+    let h = u32::from(height_px) / u32::from(rows);
     (w > 0 && h > 0).then_some((w, h))
 }
 
@@ -228,9 +228,9 @@ fn event_loop(
     // Initial render.
     {
         let sq = search.as_ref().map_or("", |s| s.query.as_str());
-        let st = status_suffix(&mode, &search);
+        let st = status_suffix(&mode, search.as_ref());
         let frame = render_frame(doc, entries, top_entry, screen_rows, cell_w, cell_h, &mut transmitted, sq, &st);
-        write!(stdout, "{}", frame)?;
+        write!(stdout, "{frame}")?;
         stdout.flush()?;
     }
 
@@ -240,11 +240,11 @@ fn event_loop(
                 let old_len = entries.len();
                 *doc = new_doc;
                 *entries = layout(doc, cell_w, cell_h);
-                top_entry = if doc_cols != screen_cols {
+                top_entry = if doc_cols == screen_cols {
+                    top_entry.min(entries.len().saturating_sub(1))
+                } else {
                     // Reflowed: lines moved, so keep the relative position.
                     rescale_top(top_entry, old_len, entries.len())
-                } else {
-                    top_entry.min(entries.len().saturating_sub(1))
                 };
                 doc_cols = screen_cols;
                 // Re-run search on the new layout so match indices stay valid.
@@ -258,11 +258,11 @@ fn event_loop(
                 transmitted.clear();
 
                 let sq = search.as_ref().map_or("", |s| s.query.as_str());
-                let st = status_suffix(&mode, &search);
+                let st = status_suffix(&mode, search.as_ref());
                 let frame = render_frame(
                     doc, entries, top_entry, screen_rows, cell_w, cell_h, &mut transmitted, sq, &st,
                 );
-                write!(stdout, "{}", frame)?;
+                write!(stdout, "{frame}")?;
                 stdout.flush()?;
             }
             continue;
@@ -280,7 +280,7 @@ fn event_loop(
                                 mode = InputMode::Normal;
                             }
                             KeyCode::Enter => {
-                                if let Some(query) = submitted_query(buffer, &search) {
+                                if let Some(query) = submitted_query(buffer, search.as_ref()) {
                                     let matches = find_matches(entries, &query);
                                     let current = if matches.is_empty() {
                                         0
@@ -319,9 +319,7 @@ fn event_loop(
                             (KeyCode::Esc, _) if search.is_some() => {
                                 search = None;
                             }
-                            (KeyCode::Char('q'), _)
-                            | (KeyCode::Char('Q'), _)
-                            | (KeyCode::Esc, _)
+                            (KeyCode::Char('q' | 'Q') | KeyCode::Esc, _)
                             | (KeyCode::Char('c'), KeyModifiers::CONTROL) => break,
 
                             // Search initiation
@@ -352,10 +350,10 @@ fn event_loop(
                             }
 
                             // Scrolling
-                            (KeyCode::Char('j'), _) | (KeyCode::Down, _) => {
+                            (KeyCode::Char('j') | KeyCode::Down, _) => {
                                 top_entry = (top_entry + 1).min(max_top);
                             }
-                            (KeyCode::Char('k'), _) | (KeyCode::Up, _) => {
+                            (KeyCode::Char('k') | KeyCode::Up, _) => {
                                 top_entry = top_entry.saturating_sub(1);
                             }
                             (KeyCode::Char('d'), KeyModifiers::CONTROL) => {
@@ -370,10 +368,10 @@ fn event_loop(
                             (KeyCode::PageUp, _) => {
                                 top_entry = top_entry.saturating_sub(full_page);
                             }
-                            (KeyCode::Home, _) | (KeyCode::Char('g'), _) => {
+                            (KeyCode::Home | KeyCode::Char('g'), _) => {
                                 top_entry = 0;
                             }
-                            (KeyCode::End, _) | (KeyCode::Char('G'), _) => {
+                            (KeyCode::End | KeyCode::Char('G'), _) => {
                                 top_entry = max_top;
                             }
 
@@ -384,11 +382,11 @@ fn event_loop(
 
                 // Re-render after any handled key.
                 let sq = search.as_ref().map_or("", |s| s.query.as_str());
-                let st = status_suffix(&mode, &search);
+                let st = status_suffix(&mode, search.as_ref());
                 let frame = render_frame(
                     doc, entries, top_entry, screen_rows, cell_w, cell_h, &mut transmitted, sq, &st,
                 );
-                write!(stdout, "{}", frame)?;
+                write!(stdout, "{frame}")?;
                 stdout.flush()?;
             }
 
@@ -414,11 +412,11 @@ fn event_loop(
                 }
 
                 let sq = search.as_ref().map_or("", |s| s.query.as_str());
-                let st = status_suffix(&mode, &search);
+                let st = status_suffix(&mode, search.as_ref());
                 let frame = render_frame(
                     doc, entries, top_entry, screen_rows, cell_w, cell_h, &mut transmitted, sq, &st,
                 );
-                write!(stdout, "{}", frame)?;
+                write!(stdout, "{frame}")?;
                 stdout.flush()?;
             }
 
@@ -524,7 +522,7 @@ mod tests {
             buffer: "foo".to_string(),
             direction: SearchDirection::Forward,
         };
-        assert_eq!(status_suffix(&mode, &None), "/foo_");
+        assert_eq!(status_suffix(&mode, None), "/foo_");
     }
 
     #[test]
@@ -533,7 +531,7 @@ mod tests {
             buffer: "bar".to_string(),
             direction: SearchDirection::Backward,
         };
-        assert_eq!(status_suffix(&mode, &None), "?bar_");
+        assert_eq!(status_suffix(&mode, None), "?bar_");
     }
 
     #[test]
@@ -544,7 +542,7 @@ mod tests {
             current: 1,
             direction: SearchDirection::Forward,
         });
-        assert_eq!(status_suffix(&InputMode::Normal, &search), "/foo [2/3]");
+        assert_eq!(status_suffix(&InputMode::Normal, search.as_ref()), "/foo [2/3]");
     }
 
     #[test]
@@ -555,7 +553,7 @@ mod tests {
             current: 0,
             direction: SearchDirection::Forward,
         });
-        assert_eq!(status_suffix(&InputMode::Normal, &search), "/xyz [No matches]");
+        assert_eq!(status_suffix(&InputMode::Normal, search.as_ref()), "/xyz [No matches]");
     }
 
     #[test]
@@ -566,14 +564,14 @@ mod tests {
             current: 0,
             direction: SearchDirection::Backward,
         });
-        assert_eq!(status_suffix(&InputMode::Normal, &search), "?foo [1/1]");
+        assert_eq!(status_suffix(&InputMode::Normal, search.as_ref()), "?foo [1/1]");
         let none = Some(SearchState {
             query: "foo".to_string(),
             matches: vec![],
             current: 0,
             direction: SearchDirection::Backward,
         });
-        assert_eq!(status_suffix(&InputMode::Normal, &none), "?foo [No matches]");
+        assert_eq!(status_suffix(&InputMode::Normal, none.as_ref()), "?foo [No matches]");
     }
 
     #[test]
@@ -605,7 +603,7 @@ mod tests {
 
     #[test]
     fn submitted_query_uses_buffer() {
-        assert_eq!(submitted_query("foo", &None), Some("foo".to_string()));
+        assert_eq!(submitted_query("foo", None), Some("foo".to_string()));
     }
 
     #[test]
@@ -616,8 +614,8 @@ mod tests {
             current: 0,
             direction: SearchDirection::Forward,
         });
-        assert_eq!(submitted_query("", &prev), Some("bar".to_string()));
-        assert_eq!(submitted_query("", &None), None);
+        assert_eq!(submitted_query("", prev.as_ref()), Some("bar".to_string()));
+        assert_eq!(submitted_query("", None), None);
     }
 
     #[test]
@@ -637,6 +635,6 @@ mod tests {
 
     #[test]
     fn status_suffix_normal_no_search() {
-        assert_eq!(status_suffix(&InputMode::Normal, &None), "");
+        assert_eq!(status_suffix(&InputMode::Normal, None), "");
     }
 }

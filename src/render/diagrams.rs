@@ -86,7 +86,7 @@ impl DiagramKind {
 /// wider than the terminal (see ADR-0003).
 pub fn display_diagram(img: &DynamicImage, config: &Config) -> Result<String> {
     let cell_px = crate::terminal::cell_pixel_width().max(1);
-    let natural_cols = (img.width() / cell_px).min(u16::MAX as u32) as u16;
+    let natural_cols = (img.width() / cell_px).min(u32::from(u16::MAX)) as u16;
     let display_cols = natural_cols.min(config.width);
     render_dynamic_image(img, config, Some(display_cols))
 }

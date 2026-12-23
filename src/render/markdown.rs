@@ -265,7 +265,7 @@ fn render_node<'a>(
             // Render at the width left over after the indent, then indent each line.
             let inner = Config { width: config.width.saturating_sub(indent as u16).max(1), ..config.clone() };
             let mut table_out = String::new();
-            render_table(node, &mut table_out, &inner, &alignments)?;
+            render_table(node, &mut table_out, &inner, &alignments);
             let pad = " ".repeat(indent);
             for line in table_out.split_inclusive('\n') {
                 if line == "\n" {
@@ -578,7 +578,7 @@ fn render_table<'a>(
     output: &mut String,
     config: &Config,
     alignments: &[TableAlignment],
-) -> Result<()> {
+) {
     // Collect rows
     let mut rows: Vec<Vec<String>> = Vec::new();
 
@@ -593,11 +593,11 @@ fn render_table<'a>(
     }
 
     if rows.is_empty() {
-        return Ok(());
+        return;
     }
 
     // Calculate column widths
-    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut col_widths: Vec<usize> = vec![0; cols];
     for row in &rows {
         for (i, cell) in row.iter().enumerate() {
@@ -609,7 +609,7 @@ fn render_table<'a>(
     // Stacked layout is only a last resort when even the minimum widths don't fit.
     let Some(col_widths) = fit_column_widths(&rows, col_widths, config.width as usize) else {
         render_stacked_table(&rows, output, config.width as usize, alignments);
-        return Ok(());
+        return;
     };
 
     let sep: String = col_widths.iter().map(|w| "─".repeat(w + 2)).collect::<Vec<_>>().join("┼");
@@ -620,13 +620,13 @@ fn render_table<'a>(
 
     for (i, row) in rows.iter().enumerate() {
         let wrapped: Vec<Vec<String>> = (0..cols)
-            .map(|j| wrap_cell(row.get(j).map(String::as_str).unwrap_or(""), col_widths[j]))
+            .map(|j| wrap_cell(row.get(j).map_or("", String::as_str), col_widths[j]))
             .collect();
         let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
 
         for line_idx in 0..height {
             let cells: String = wrapped.iter().enumerate().map(|(j, lines)| {
-                let text = lines.get(line_idx).map(String::as_str).unwrap_or("");
+                let text = lines.get(line_idx).map_or("", String::as_str);
                 let align = alignments.get(j).copied().unwrap_or(TableAlignment::None);
                 if i == 0 {
                     format!(" \x1b[1m{}\x1b[0m ", pad_aligned(text, col_widths[j], align))
@@ -644,7 +644,6 @@ fn render_table<'a>(
     }
 
     output.push_str(&format!("\x1b[2m└{bot}┘\x1b[0m\n\n"));
-    Ok(())
 }
 
 /// Widest a column's minimum may be: long unbroken words are hard-broken beyond this.
@@ -773,7 +772,7 @@ fn render_stacked_table(rows: &[Vec<String>], output: &mut String, width: usize,
         ));
 
         for (j, header) in headers.iter().enumerate() {
-            let value = row.get(j).map(|s| s.as_str()).unwrap_or("");
+            let value = row.get(j).map_or("", String::as_str);
             let align = alignments.get(j).copied().unwrap_or(TableAlignment::None);
             let value = match align {
                 TableAlignment::Right | TableAlignment::Center => pad_aligned(value, value_width, align),
@@ -857,16 +856,13 @@ fn decode_entities(s: &str) -> String {
             .char_indices()
             .take(32)
             .find(|&(_, c)| c == ';')
-            .and_then(|(i, _)| decode_entity(&rest[1..1 + i]).map(|c| (c, i + 2)));
-        match decoded {
-            Some((c, len)) => {
-                out.push(c);
-                rest = &rest[len..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+            .and_then(|(i, _)| decode_entity(&rest[1..=i]).map(|c| (c, i + 2)));
+        if let Some((c, len)) = decoded {
+            out.push(c);
+            rest = &rest[len..];
+        } else {
+            out.push('&');
+            rest = &rest[1..];
         }
     }
     out.push_str(rest);
@@ -1105,7 +1101,7 @@ mod tests {
             background: crate::terminal::Background::Dark,
             image_protocol: None,
             kitty_store: None,
-            diagram_cache: Default::default(),
+            diagram_cache: crate::render::DiagramCache::default(),
         }
     }
 
@@ -1859,7 +1855,7 @@ mod tests {
         let result = render_document("> a\n> > b\n", None, &test_config(40)).unwrap();
         for line in result.lines().filter(|l| l.contains('│')) {
             assert!(
-                line.chars().any(|c| c.is_alphabetic()),
+                line.chars().any(char::is_alphabetic),
                 "empty quote line in: {result:?}"
             );
         }

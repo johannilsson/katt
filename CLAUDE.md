@@ -22,7 +22,7 @@ cargo build --no-default-features
 
 # Check / lint
 cargo check
-cargo clippy
+cargo clippy --all-features --all-targets -- -D warnings   # what CI runs
 
 # Tests
 cargo test
@@ -61,6 +61,40 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 - For every code change, write unit tests covering the affected logic.
 - Run `cargo test` after changes to confirm all tests pass.
+- Keep clippy at zero warnings, with `--all-features` and with `--no-default-features`.
+
+## Rust style
+
+`[lints]` in `Cargo.toml` checks the mechanical rules: all of clippy's `pedantic` group, bar the
+lints allowed there, each with why. These are the ones it cannot check:
+
+- Types hold only what can be true. When some fields apply to only some kinds, use an enum
+  with a variant per kind (`EntryKind`), not fields that other kinds leave empty or fill with a
+  default.
+- A flag with two meanings is a two-variant enum (`SearchDirection::Forward`), not a `bool`
+  argument. A state is an enum (`InputMode`), not `0`/`1`/`2`.
+- A value from a fixed set is parsed into its enum once, where it enters (`Background`), not
+  passed on as a string.
+- Name what a struct field or type alias holds: use a small struct, not a positional tuple such
+  as `(String, u32, u32, bool)`. A plain size `(w, h)` is fine.
+- Write each measurement or rule once. Arithmetic or an escape sequence that appears twice, such
+  as a border's width or how an image is chunked, becomes a function both places call, tests
+  included.
+- Unwrap something the code guarantees with `expect("why it holds")`, never a bare `unwrap()`
+  outside tests. Never use `unwrap_or_default()` or another fallback to cover what cannot
+  happen: it would render wrong output in silence. A fallback is for what can happen, such as a
+  terminal that does not answer.
+- No pointer arithmetic to find offsets: keep track of them while splitting.
+- A closure passed to `map` computes a value and does not change outer variables; use a loop or
+  a fold for that.
+- Identical impls that differ only in their type come from a `macro_rules!` or default methods,
+  not copies.
+- To silence a lint on one item, use `#[expect(clippy::…, reason = "…")]`, not `#[allow]`. A
+  lint allowed for the whole crate goes in `[lints]`, with a comment saying why. A product name
+  that `doc_markdown` takes for code goes in `clippy.toml`.
+- `unsafe` is denied. The libc calls in `src/terminal.rs` are the exception: each has an
+  `#[expect(unsafe_code, reason = "…")]` and a `// SAFETY:` comment. Prefer a safe crate already
+  in use (`crossterm`, `terminal_size`) to adding another.
 
 ## Key design decisions
 

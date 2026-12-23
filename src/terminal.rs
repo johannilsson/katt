@@ -3,15 +3,13 @@ use terminal_size::{terminal_size, Height, Width};
 /// Detect the current terminal width, defaulting to 80.
 pub fn width() -> u16 {
     terminal_size()
-        .map(|(Width(w), _)| w)
-        .unwrap_or(80)
+        .map_or(80, |(Width(w), _)| w)
 }
 
 /// Detect the current terminal height, defaulting to 24.
 pub fn height() -> u16 {
     terminal_size()
-        .map(|(_, Height(h))| h)
-        .unwrap_or(24)
+        .map_or(24, |(_, Height(h))| h)
 }
 
 /// Returns the terminal's cell pixel width.
@@ -79,16 +77,19 @@ fn query_tty(request: &[u8], done: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
     let fd = tty.as_raw_fd();
 
     // Switch to raw mode with a 200ms read timeout
+    #[expect(unsafe_code, reason = "std has no termios")]
+    // SAFETY: `fd` is open while `tty` lives, and a zeroed `termios` is valid
+    // (plain integers), which `tcgetattr` then fills in.
     let saved = unsafe {
         let mut t: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut t) != 0 {
+        if libc::tcgetattr(fd, &raw mut t) != 0 {
             return None;
         }
         let saved = t;
         t.c_lflag &= !(libc::ICANON | libc::ECHO);
         t.c_cc[libc::VMIN] = 0;
         t.c_cc[libc::VTIME] = 2; // 200ms
-        libc::tcsetattr(fd, libc::TCSANOW, &t);
+        libc::tcsetattr(fd, libc::TCSANOW, &raw const t);
         saved
     };
 
@@ -107,20 +108,27 @@ fn query_tty(request: &[u8], done: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         Some(buf)
     })();
 
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+    #[expect(unsafe_code, reason = "std has no termios")]
+    // SAFETY: `fd` is still open, and `saved` is what `tcgetattr` returned for it.
+    unsafe {
+        libc::tcsetattr(fd, libc::TCSANOW, &raw const saved)
+    };
     result
 }
 
 /// Fall back to TIOCGWINSZ pixel fields (not populated by all terminals).
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "std has no window size ioctl")]
 fn query_cell_width_tiocgwinsz() -> Option<u32> {
+    // SAFETY: a zeroed `winsize` is valid (plain integers), and the ioctl writes
+    // one through a pointer to it that lives for the call.
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
         if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0
             && ws.ws_xpixel > 0
             && ws.ws_col > 0
         {
-            Some(ws.ws_xpixel as u32 / ws.ws_col as u32)
+            Some(u32::from(ws.ws_xpixel) / u32::from(ws.ws_col))
         } else {
             None
         }
@@ -142,15 +150,16 @@ pub enum ImageProtocol {
 /// mean "detect": from the environment, and failing that by asking the
 /// terminal.
 pub fn detect_image_protocol(override_: Option<&str>) -> ImageProtocol {
+    // Resolved once: the query talks to the terminal, which must not happen
+    // while a pager owns it (images are detected again per image and on every
+    // live refresh).
+    static DETECTED: std::sync::OnceLock<ImageProtocol> = std::sync::OnceLock::new();
+
     let env = |k: &str| std::env::var(k).ok();
     if !matches!(override_, None | Some("auto")) {
         return detect_image_protocol_with(override_, env);
     }
 
-    // Resolved once: the query talks to the terminal, which must not happen
-    // while a pager owns it (images are detected again per image and on every
-    // live refresh).
-    static DETECTED: std::sync::OnceLock<ImageProtocol> = std::sync::OnceLock::new();
     DETECTED
         .get_or_init(|| match detect_image_protocol_with(None, env) {
             ImageProtocol::Blocks => query_kitty_support().unwrap_or(ImageProtocol::Blocks),
@@ -292,7 +301,7 @@ fn parse_background_reply(reply: &[u8]) -> Option<Background> {
             if hex.is_empty() || hex.len() > 4 {
                 return None;
             }
-            let max = 16f64.powi(hex.len() as i32) - 1.0;
+            let max = f64::from((1u32 << (4 * hex.len())) - 1);
             u16::from_str_radix(hex, 16).ok().map(|v| f64::from(v) / max)
         })
         .collect::<Option<Vec<f64>>>()?;

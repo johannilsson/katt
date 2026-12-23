@@ -160,19 +160,18 @@ fn split_batch_output(stdout: &[u8], expected: usize) -> Option<Vec<DiagramResul
 }
 
 fn parse_chunk(chunk: &[u8]) -> DiagramResult {
-    match find(chunk, PNG_SIGNATURE) {
-        Some(start) => image::load_from_memory_with_format(&chunk[start..], image::ImageFormat::Png)
+    if let Some(start) = find(chunk, PNG_SIGNATURE) {
+        image::load_from_memory_with_format(&chunk[start..], image::ImageFormat::Png)
             .map(Rc::new)
-            .map_err(|e| format!("failed to load PlantUML PNG output: {e}")),
-        None => {
-            let text = String::from_utf8_lossy(chunk);
-            let text = text.trim();
-            Err(if text.is_empty() {
-                "plantuml failed: syntax error".to_string()
-            } else {
-                format!("plantuml failed: {}", text.lines().collect::<Vec<_>>().join(" "))
-            })
-        }
+            .map_err(|e| format!("failed to load PlantUML PNG output: {e}"))
+    } else {
+        let text = String::from_utf8_lossy(chunk);
+        let text = text.trim();
+        Err(if text.is_empty() {
+            "plantuml failed: syntax error".to_string()
+        } else {
+            format!("plantuml failed: {}", text.lines().collect::<Vec<_>>().join(" "))
+        })
     }
 }
 
@@ -251,7 +250,7 @@ mod tests {
             background: crate::terminal::Background::Dark,
             image_protocol: Some("blocks".into()),
             kitty_store: None,
-            diagram_cache: Default::default(),
+            diagram_cache: crate::render::DiagramCache::default(),
         }
     }
 
@@ -415,7 +414,7 @@ mod tests {
         let config = test_config(script.to_str().unwrap());
         let sources: Vec<String> = ["A -> B", "oops", "C -> D", "A -> B"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect();
         prerender(&sources, &config);
 

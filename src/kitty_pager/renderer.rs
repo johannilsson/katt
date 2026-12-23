@@ -122,9 +122,9 @@ pub(crate) fn layout(doc: &KittyDocument, cell_px_width: u32, cell_px_height: u3
                 // We must compute the displayed pixel height after scaling
                 // so the layout row count matches what the terminal renders.
                 let displayed_height = if let Some(cols) = img.display_cols {
-                    let display_width_px = cols as u32 * cell_w;
+                    let display_width_px = u32::from(cols) * cell_w;
                     let pw = img.pixel_width.max(1);
-                    ((img.pixel_height as u64 * display_width_px as u64) / pw as u64) as u32
+                    ((u64::from(img.pixel_height) * u64::from(display_width_px)) / u64::from(pw)) as u32
                 } else {
                     img.pixel_height
                 };
@@ -155,7 +155,7 @@ pub(crate) fn layout(doc: &KittyDocument, cell_px_width: u32, cell_px_height: u3
 ///
 /// `status_text`: appended to the status bar.  Pass the search prompt during
 /// input mode, the active query indicator in normal mode, or an empty string.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the pager's whole view state, from its one event loop")]
 pub(crate) fn render_frame(
     doc: &KittyDocument,
     layout: &[LayoutEntry],
@@ -174,7 +174,7 @@ pub(crate) fn render_frame(
     // Cursor home — no screen clear.
     out.push_str("\x1b[H");
 
-    let max_content_rows = screen_rows.saturating_sub(1) as u32;
+    let max_content_rows = u32::from(screen_rows.saturating_sub(1));
     let mut rows_rendered: u32 = 0;
     // Track which images have already been placed in this frame so we skip
     // their continuation rows.
@@ -222,10 +222,10 @@ pub(crate) fn render_frame(
                     // coordinates.  Scale crop values by pixel_width /
                     // (display_cols * cell_px_width) to convert display→source.
                     let (crop_top_px, raw_src_h) = if let Some(cols) = img.display_cols {
-                        let display_w = cols as u64 * cell_px_width as u64;
-                        let pw = img.pixel_width as u64;
-                        let top = (*row_in_image as u64 * cell_px_height as u64 * pw / display_w) as u32;
-                        let h = (visible_rows as u64 * cell_px_height as u64 * pw / display_w) as u32;
+                        let display_w = u64::from(cols) * u64::from(cell_px_width);
+                        let pw = u64::from(img.pixel_width);
+                        let top = (u64::from(*row_in_image) * u64::from(cell_px_height) * pw / display_w) as u32;
+                        let h = (u64::from(visible_rows) * u64::from(cell_px_height) * pw / display_w) as u32;
                         (top, h)
                     } else {
                         (row_in_image * cell_px_height, visible_rows * cell_px_height)
@@ -284,13 +284,11 @@ pub(crate) fn render_frame(
     let pct = ((top_entry + 1) * 100).checked_div(total).unwrap_or(100).min(100);
     if status_text.is_empty() {
         out.push_str(&format!(
-            "\x1b[{row};1H\x1b[2K\x1b[7m {pct}%\x1b[0m",
-            row = screen_rows
+            "\x1b[{screen_rows};1H\x1b[2K\x1b[7m {pct}%\x1b[0m"
         ));
     } else {
         out.push_str(&format!(
-            "\x1b[{row};1H\x1b[2K\x1b[7m {pct}%  {status_text}\x1b[0m",
-            row = screen_rows
+            "\x1b[{screen_rows};1H\x1b[2K\x1b[7m {pct}%  {status_text}\x1b[0m"
         ));
     }
 
@@ -337,8 +335,8 @@ fn kitty_transmit(img: &crate::kitty_pager::document::KittyImage) -> String {
     let total = chunks.len();
 
     for (i, chunk) in chunks.iter().enumerate() {
-        let chunk_str = std::str::from_utf8(chunk).unwrap();
-        let more = if i + 1 < total { 1 } else { 0 };
+        let chunk_str = std::str::from_utf8(chunk).expect("base64 is ASCII");
+        let more = i32::from(i + 1 < total);
         if i == 0 {
             out.push_str(&format!(
                 "\x1b_Ga=t,f=32,s={w},v={h},i={id},q=2,m={more};{chunk_str}\x1b\\",
@@ -391,7 +389,7 @@ mod tests {
                     assert_eq!(*row_in_image, i as u32);
                     assert_eq!(*total_rows, 3);
                 }
-                _ => panic!("expected ImageRow"),
+                EntryKind::Text(_) => panic!("expected ImageRow"),
             }
         }
     }

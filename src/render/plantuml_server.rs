@@ -14,7 +14,7 @@ use std::io::Write;
 pub enum ServerError {
     /// The server answered, but rejected the diagram (e.g. a syntax error).
     /// Rendering locally would fail the same way.
-    #[cfg_attr(not(feature = "plantuml-server"), allow(dead_code))]
+    #[cfg_attr(not(feature = "plantuml-server"), expect(dead_code, reason = "only a compiled-in HTTP client makes it"))]
     Diagram(String),
     /// The server could not be reached or gave an unusable answer; rendering
     /// locally may still work.

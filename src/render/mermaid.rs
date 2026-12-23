@@ -80,13 +80,11 @@ fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<Dynam
 
     // Run mmdc
     let status = Command::new(mmdc)
-        .args([
-            "-i", input_file.path().to_str().unwrap(),
-            "-o", output_file.path().to_str().unwrap(),
-            "-b", "transparent",
-            "-t", mermaid_theme(background),
-            "-s", "3",
-        ])
+        .arg("-i")
+        .arg(input_file.path())
+        .arg("-o")
+        .arg(output_file.path())
+        .args(["-b", "transparent", "-t", mermaid_theme(background), "-s", "3"])
         .output()
         .with_context(|| format!("failed to run '{mmdc}'"))?;
 

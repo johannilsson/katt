@@ -199,7 +199,7 @@ mod tests {
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
             crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "hello\nworld"),
-            _ => panic!("expected Text"),
+            crate::kitty_pager::DocItem::Image(_) => panic!("expected Text"),
         }
     }
 
@@ -212,18 +212,18 @@ mod tests {
         assert_eq!(doc.items.len(), 3);
         match &doc.items[0] {
             crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "before\n"),
-            _ => panic!("expected Text"),
+            crate::kitty_pager::DocItem::Image(_) => panic!("expected Text"),
         }
         match &doc.items[1] {
             crate::kitty_pager::DocItem::Image(img) => {
                 assert_eq!(img.id, 1);
                 assert_eq!(img.display_cols, Some(20));
             }
-            _ => panic!("expected Image"),
+            crate::kitty_pager::DocItem::Text(_) => panic!("expected Image"),
         }
         match &doc.items[2] {
             crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "after"),
-            _ => panic!("expected Text"),
+            crate::kitty_pager::DocItem::Image(_) => panic!("expected Text"),
         }
     }
 
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
             crate::kitty_pager::DocItem::Image(img) => assert_eq!(img.display_cols, None),
-            _ => panic!("expected Image"),
+            crate::kitty_pager::DocItem::Text(_) => panic!("expected Image"),
         }
     }
 }
