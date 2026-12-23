@@ -3,7 +3,8 @@ use std::process::Command;
 use image::DynamicImage;
 use mermaid_rs_renderer::{render_with_options, RenderOptions, Theme};
 use crate::render::images::rasterize_svg;
-use crate::render::Config;
+use crate::render::diagrams::ensure_available;
+use crate::render::MermaidRenderer;
 use crate::terminal::Background;
 
 /// The `mmdc` tried when the built-in renderer can't draw a diagram.
@@ -21,16 +22,15 @@ pub fn is_mermaid_lang(lang: &str) -> bool {
 
 /// Render a Mermaid diagram source string to an image (see ADR-0006).
 ///
-/// With `--mermaid-binary` set, `mmdc` renders it. Otherwise the built-in
-/// renderer does, and `mmdc` is only tried, if it is on PATH, for diagrams the
+/// With the built-in renderer, `mmdc` is still tried, if it is on PATH, for diagrams the
 /// built-in renderer rejects.
-pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
-    if let Some(mmdc) = &config.mermaid_binary {
-        return render_mmdc(source, mmdc, config.background);
+pub fn render_mermaid(source: &str, renderer: &MermaidRenderer, background: Background) -> Result<DynamicImage> {
+    if let MermaidRenderer::Mmdc(mmdc) = renderer {
+        return render_mmdc(source, mmdc, background);
     }
-    match render_builtin(source, config.background) {
+    match render_builtin(source, background) {
         Ok(img) => Ok(img),
-        Err(e) if which_mmdc(DEFAULT_MMDC).is_ok() => render_mmdc(source, DEFAULT_MMDC, config.background)
+        Err(e) if ensure_available(DEFAULT_MMDC).is_ok() => render_mmdc(source, DEFAULT_MMDC, background)
             .with_context(|| format!("built-in renderer failed ({e:#}), and so did {DEFAULT_MMDC}")),
         Err(e) => Err(e),
     }
@@ -56,9 +56,7 @@ fn builtin_theme(background: Background) -> Theme {
 
 /// Render with `mmdc` (mermaid-cli).
 fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<DynamicImage> {
-    if which_mmdc(mmdc).is_err() {
-        bail!("'{mmdc}' not found on PATH");
-    }
+    ensure_available(mmdc)?;
 
     // Write source to temp file
     let input_file = tempfile::Builder::new()
@@ -80,13 +78,11 @@ fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<Dynam
 
     // Run mmdc
     let status = Command::new(mmdc)
-        .args([
-            "-i", input_file.path().to_str().unwrap(),
-            "-o", output_file.path().to_str().unwrap(),
-            "-b", "transparent",
-            "-t", mermaid_theme(background),
-            "-s", "3",
-        ])
+        .arg("-i")
+        .arg(input_file.path())
+        .arg("-o")
+        .arg(output_file.path())
+        .args(["-b", "transparent", "-t", mermaid_theme(background), "-s", "3"])
         .output()
         .with_context(|| format!("failed to run '{mmdc}'"))?;
 
@@ -105,17 +101,6 @@ fn mermaid_theme(background: Background) -> &'static str {
         Background::Dark => "dark",
         Background::Light => "default",
     }
-}
-
-/// Check if the mmdc binary exists and is executable.
-fn which_mmdc(binary: &str) -> Result<()> {
-    Command::new("which")
-        .arg(binary)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| ())
-        .context("mmdc not found")
 }
 
 #[cfg(test)]

@@ -29,7 +29,8 @@ pub fn parse_theme(name: &str) -> Result<String, String> {
 }
 
 /// Syntax-highlight `code` for the given language using ANSI 24-bit color.
-/// Falls back to plain text if the language is unknown.
+/// Falls back to plain text if the language is unknown. The theme must be one
+/// that `parse_theme` accepts.
 pub fn highlight_code(code: &str, lang: &str, theme_name: &str) -> String {
     SYNTAX_SET.with(|ss| {
         THEME_SET.with(|ts| {
@@ -40,12 +41,7 @@ pub fn highlight_code(code: &str, lang: &str, theme_name: &str) -> String {
                     .unwrap_or_else(|| ss.find_syntax_plain_text())
             };
 
-            let theme = ts
-                .themes
-                .get(theme_name)
-                .or_else(|| ts.themes.get("base16-ocean.dark"))
-                .or_else(|| ts.themes.values().next())
-                .expect("no themes loaded");
+            let theme = ts.themes.get(theme_name).expect("parse_theme accepted the name");
 
             let mut highlighter = HighlightLines::new(syntax, theme);
             let mut output = String::new();
@@ -62,7 +58,7 @@ pub fn highlight_code(code: &str, lang: &str, theme_name: &str) -> String {
             }
 
             // Reset ANSI at end
-            output.push_str("\x1b[0m");
+            output.push_str(crate::ansi::RESET);
             output
         })
     })

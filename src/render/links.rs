@@ -1,10 +1,15 @@
+use crate::ansi;
+
+/// `label` as an OSC 8 hyperlink to `url`.
+fn hyperlink(url: &str, label: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
+}
+
 /// Wrap text in an OSC 8 hyperlink escape sequence.
 /// This makes links clickable in terminals that support OSC 8
 /// (iTerm2, Kitty, WezTerm, GNOME Terminal, etc.)
 pub fn osc8_link(url: &str, label: &str) -> String {
-    format!(
-        "\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\\x1b[2m (→ {url})\x1b[0m",
-    )
+    format!("{}{}", hyperlink(url, label), ansi::styled(ansi::DIM, format!(" (→ {url})")))
 }
 
 /// Like [`osc8_link`], but omits the "(→ url)" suffix when the visible link
@@ -17,7 +22,7 @@ pub fn osc8_link_for(url: &str, label: &str, plain_label: &str) -> String {
     }
     let same = plain_label == url || url.strip_prefix("mailto:") == Some(plain_label);
     if same {
-        format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
+        hyperlink(url, label)
     } else {
         osc8_link(url, label)
     }
