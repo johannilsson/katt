@@ -41,18 +41,16 @@ pub fn diagram_url(base_url: &str, source: &str) -> String {
 /// all accept skinparams and are left as they are.
 fn with_hidpi(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 20);
-    let mut inserted = false;
+    let mut seen_start = false;
     for line in source.lines() {
         out.push_str(line);
         out.push('\n');
-        if !inserted {
+        if !seen_start {
             let word = line.split_whitespace().next().unwrap_or("");
             if word.eq_ignore_ascii_case("@startuml") {
                 out.push_str("skinparam dpi 192\n");
-                inserted = true;
-            } else if word.to_ascii_lowercase().starts_with("@start") {
-                inserted = true;
             }
+            seen_start = word.to_ascii_lowercase().starts_with("@start");
         }
     }
     out
@@ -257,7 +255,7 @@ pub(crate) mod tests {
         out
     }
 
-    #[cfg(feature = "plantuml-server")]
+    /// A blank PNG, told apart from others by its width.
     pub(crate) fn png(width: u32) -> Vec<u8> {
         let mut buf = std::io::Cursor::new(Vec::new());
         DynamicImage::new_rgba8(width, 1)

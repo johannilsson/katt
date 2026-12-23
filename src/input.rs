@@ -12,47 +12,38 @@ pub struct Source {
 }
 
 /// Collect all input sources from the given file paths.
-/// If `files` is empty (or contains "-"), reads from stdin.
+/// If `files` is empty, reads from stdin, which "-" also names.
 pub fn collect(files: &[PathBuf]) -> Result<Vec<Source>> {
-    if files.is_empty() || files == [PathBuf::from("-")] {
-        let mut content = String::new();
-        std::io::stdin()
-            .read_to_string(&mut content)
-            .context("failed to read stdin")?;
-        return Ok(vec![Source {
-            name: "<stdin>".to_string(),
-            content,
-            base_dir: std::env::current_dir().ok(),
-            path: None,
-        }]);
+    if files.is_empty() {
+        return Ok(vec![read_stdin()?]);
     }
+    files.iter().map(|path| if path.as_os_str() == "-" { read_stdin() } else { read_file(path) }).collect()
+}
 
-    let mut sources = Vec::new();
-    for path in files {
-        if path == &PathBuf::from("-") {
-            let mut content = String::new();
-            std::io::stdin()
-                .read_to_string(&mut content)
-                .context("failed to read stdin")?;
-            sources.push(Source {
-                name: "<stdin>".to_string(),
-                content,
-                base_dir: std::env::current_dir().ok(),
-                path: None,
-            });
-        } else {
-            let content = std::fs::read_to_string(path)
-                .with_context(|| format!("failed to read '{}'", path.display()))?;
-            let base_dir = path.parent().map(Path::to_path_buf);
-            sources.push(Source {
-                name: path.display().to_string(),
-                content,
-                base_dir,
-                path: Some(path.clone()),
-            });
-        }
-    }
-    Ok(sources)
+fn read_stdin() -> Result<Source> {
+    let mut content = String::new();
+    std::io::stdin()
+        .read_to_string(&mut content)
+        .context("failed to read stdin")?;
+    Ok(Source {
+        name: "<stdin>".to_string(),
+        content,
+        base_dir: std::env::current_dir().ok(),
+        path: None,
+    })
+}
+
+fn read_file(path: &Path) -> Result<Source> {
+    Ok(Source {
+        name: path.display().to_string(),
+        content: read_content(path)?,
+        base_dir: path.parent().map(Path::to_path_buf),
+        path: Some(path.to_path_buf()),
+    })
+}
+
+fn read_content(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("failed to read '{}'", path.display()))
 }
 
 /// Re-read the content of every file-backed source, leaving stdin sources as
@@ -61,12 +52,7 @@ pub fn collect(files: &[PathBuf]) -> Result<Vec<Source>> {
 pub fn reload(sources: &mut [Source]) -> Result<()> {
     let contents = sources
         .iter()
-        .map(|s| match &s.path {
-            Some(path) => std::fs::read_to_string(path)
-                .map(Some)
-                .with_context(|| format!("failed to read '{}'", path.display())),
-            None => Ok(None),
-        })
+        .map(|s| s.path.as_deref().map(read_content).transpose())
         .collect::<Result<Vec<_>>>()?;
     for (source, content) in sources.iter_mut().zip(contents) {
         if let Some(content) = content {

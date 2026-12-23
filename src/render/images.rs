@@ -1,20 +1,16 @@
 use anyhow::{bail, Context, Result};
-use image::{DynamicImage, GenericImageView};
+use image::DynamicImage;
 use std::path::Path;
-use crate::render::Config;
-use crate::terminal::{detect_image_protocol, ImageProtocol};
+use crate::ansi;
+use crate::kitty_graphics::{transmit, Transmission};
+use crate::render::{image_sentinel, Config, ImageOutput};
+use crate::terminal::ImageProtocol;
 
 /// Render an image (by URL or file path) to an ANSI/terminal-graphics string.
-pub fn render_image(url: &str, _alt: &str, base_dir: Option<&Path>, config: &Config) -> Result<String> {
+pub fn render_image(url: &str, base_dir: Option<&Path>, config: &Config) -> Result<String> {
     let img = load_image(url, base_dir)?;
-    let (img_px_w, _) = img.dimensions();
-    let cell_px = crate::terminal::cell_pixel_width();
-    let natural_cols = img_px_w / cell_px.max(1);
-    let max_cols = if natural_cols > u32::from(config.width) {
-        Some(config.width)
-    } else {
-        None
-    };
+    let natural_cols = img.width() / crate::terminal::cell_size().width();
+    let max_cols = (natural_cols > u32::from(config.width)).then_some(config.width);
     render_dynamic_image(&img, config, max_cols)
 }
 
@@ -23,21 +19,20 @@ pub fn render_image(url: &str, _alt: &str, base_dir: Option<&Path>, config: &Con
 /// `max_cols`: `Some(n)` forces the image to exactly n columns (scales up or down);
 /// `None` lets the terminal display at natural pixel size.
 ///
-/// When `config.kitty_store` is `Some`, the image is stored in the store and a
+/// With `ImageOutput::Store`, the image is stored in the store and a
 /// sentinel placeholder is returned instead of a live escape sequence.  This
 /// allows the Kitty pager to reconstruct an image-aware document after rendering.
 pub fn render_dynamic_image(img: &DynamicImage, config: &Config, max_cols: Option<u16>) -> Result<String> {
-    if let Some(store) = &config.kitty_store {
-        let rgba = img.to_rgba8();
-        let (pw, ph) = rgba.dimensions();
-        let cols = max_cols.unwrap_or(0);
-        let id = store.borrow_mut().push(rgba.into_raw(), pw, ph, max_cols);
-        return Ok(format!("\x00KITTY:{id}:{cols}:{pw}:{ph}\x00\n"));
-    }
-    match detect_image_protocol(config.image_protocol.as_deref()) {
-        ImageProtocol::ITerm2 => iterm2_encode(img, max_cols),
-        ImageProtocol::Kitty => Ok(kitty_encode(img, max_cols)),
-        ImageProtocol::Sixel | ImageProtocol::Blocks => Ok(blocks_encode(img, u32::from(max_cols.unwrap_or(config.width)))),
+    match &config.image_output {
+        ImageOutput::Store(store) => {
+            let rgba = img.to_rgba8();
+            let (pw, ph) = rgba.dimensions();
+            let id = store.borrow_mut().push(rgba.into_raw(), pw, ph, max_cols);
+            Ok(image_sentinel(id))
+        }
+        ImageOutput::Terminal(ImageProtocol::ITerm2) => iterm2_encode(img, max_cols),
+        ImageOutput::Terminal(ImageProtocol::Kitty) => Ok(kitty_encode(img, max_cols)),
+        ImageOutput::Terminal(ImageProtocol::Sixel | ImageProtocol::Blocks) => Ok(blocks_encode(img, u32::from(max_cols.unwrap_or(config.width)))),
     }
 }
 
@@ -57,39 +52,12 @@ fn iterm2_encode(img: &DynamicImage, max_cols: Option<u16>) -> Result<String> {
     ))
 }
 
-/// Encode image as a Kitty terminal graphics protocol APC sequence.
-///
-/// Sends raw RGBA pixel data chunked in 4096-byte base64 blocks.
-/// If `max_cols` is Some, `c={cols}` tells Kitty to scale to that many columns.
-/// If `max_cols` is None, `c=` is omitted and Kitty displays at natural pixel size.
+/// Encode image as Kitty graphics protocol APC sequences that draw it at the
+/// cursor.
 fn kitty_encode(img: &DynamicImage, max_cols: Option<u16>) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
-    let b64 = STANDARD.encode(rgba.as_raw());
-
-    let cols_param = match max_cols {
-        Some(cols) => format!(",c={cols}"),
-        None => String::new(),
-    };
-
-    let mut out = String::new();
-    let chunks: Vec<&[u8]> = b64.as_bytes().chunks(4096).collect();
-    let total = chunks.len();
-
-    for (i, chunk) in chunks.iter().enumerate() {
-        let chunk_str = std::str::from_utf8(chunk).expect("base64 is ASCII");
-        let more = i32::from(i + 1 < total);
-        if i == 0 {
-            out.push_str(&format!(
-                "\x1b_Ga=T,f=32,s={w},v={h}{cols_param},q=2,m={more};{chunk_str}\x1b\\"
-            ));
-        } else {
-            out.push_str(&format!("\x1b_Gm={more};{chunk_str}\x1b\\"));
-        }
-    }
-    out.push('\n');
-    out
+    transmit(rgba.as_raw(), w, h, Transmission::Display { cols: max_cols }) + "\n"
 }
 
 /// Encode image as Unicode half-block characters with truecolor ANSI.
@@ -126,7 +94,8 @@ fn blocks_encode(img: &DynamicImage, max_cols: u32) -> String {
                 bot[0], bot[1], bot[2],
             ));
         }
-        out.push_str("\x1b[0m\n");
+        out.push_str(ansi::RESET);
+        out.push('\n');
         row += 2;
     }
     out.push('\n');
@@ -292,12 +261,9 @@ mod tests {
     }
 
     #[test]
-    fn kitty_encode_marks_every_chunk_but_the_last_as_continued() {
-        // 40×40 RGBA is 6400 bytes, 8536 in base64: three chunks of up to 4096.
-        let out = kitty_encode(&DynamicImage::new_rgba8(40, 40), Some(7));
-        let headers: Vec<&str> = out.split("\x1b_G").skip(1).filter_map(|c| c.split(';').next()).collect();
-        assert_eq!(headers, ["a=T,f=32,s=40,v=40,c=7,q=2,m=1", "m=1", "m=0"]);
-        assert!(out.ends_with("\x1b\\\n"));
+    fn kitty_encode_ends_the_line_after_the_image() {
+        let out = kitty_encode(&DynamicImage::new_rgba8(1, 1), Some(7));
+        assert_eq!(out, "\x1b_Ga=T,f=32,s=1,v=1,c=7,q=2,m=0;AAAAAA==\x1b\\\n");
     }
 
     #[test]

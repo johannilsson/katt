@@ -2,6 +2,8 @@ mod document;
 mod input;
 mod renderer;
 
+use crate::terminal::CellSize;
+
 pub use document::{DocItem, KittyDocument, KittyImage};
 
 /// Options for the Kitty pager.
@@ -10,16 +12,14 @@ pub struct PagerOptions {
     pub term_width: u16,
     /// Terminal height in rows.
     pub term_height: u16,
-    /// Width of one terminal cell in pixels.
-    pub cell_pixel_width: u32,
-    /// Height of one terminal cell in pixels.
-    pub cell_pixel_height: u32,
+    /// Size of one terminal cell in pixels.
+    pub cell: CellSize,
 }
 
 /// Display `doc` in an interactive fullscreen pager. Returns when the user
 /// presses `q`, `Q`, or `Esc`.
 ///
-/// `refresh` is called every 250 ms while the user is idle,
+/// `refresh` is called every [`POLL_INTERVAL`](crate::watch::POLL_INTERVAL) while the user is idle,
 /// with the terminal's current width in columns. When it returns a new
 /// document, that replaces the current one in place. The scroll position is
 /// kept (clamped to the new length), or, if the width changed since the last
@@ -32,5 +32,5 @@ pub fn page_with_refresh(
     opts: &PagerOptions,
     refresh: &mut dyn FnMut(u16) -> Option<KittyDocument>,
 ) -> anyhow::Result<()> {
-    input::run_pager(doc, opts, Some(refresh))
+    input::run_pager(doc, opts, refresh)
 }
