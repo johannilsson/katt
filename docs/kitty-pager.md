@@ -24,7 +24,10 @@ The pager then:
 | PageUp | Scroll up full page |
 | `g` / Home | Go to top |
 | `G` / End | Go to bottom |
-| `q` / `Q` / Esc / Ctrl-C | Quit |
+| `/` / `?` | Search forward / backward |
+| `n` / `N` | Next match / next match the other way |
+| `q` / `Q` / Ctrl-C | Quit |
+| Esc | End the search, or quit |
 
 ## Supported terminals
 
@@ -35,17 +38,16 @@ Works with terminals that implement the Kitty graphics protocol:
 
 ## Current limitations
 
-- **No search.** There is no text search within the pager.
 - **No mouse support.** Scrolling is keyboard-only.
 - **No horizontal scrolling.** Long lines are clipped by the terminal (line-wrap is disabled).
 - **Images are protocol-specific.** Only the Kitty graphics protocol is supported; iTerm2/Sixel images will not work.
-- **No reflowing.** Text is pre-rendered before entering the pager. Resizing the terminal re-layouts image row counts but does not reflow text.
-- **Cell pixel size detection.** Uses CSI 16t to query cell dimensions. Falls back to 8x16 if the terminal doesn't respond, which may cause incorrect image row calculations.
+- **Reflowing is up to the caller.** Text is rendered before entering the pager. Resizing the terminal re-layouts image row counts; the text follows when `refresh` returns a document rendered for the new width.
+- **Cell pixel size detection.** The caller (`src/terminal.rs`) uses CSI 16t to query cell dimensions. It falls back to 10x20 if the terminal doesn't respond, which may cause incorrect image row calculations.
 
 ## Usage
 
 ```rust
-use kitty_pager::{KittyDocument, DocItem, KittyImage, PagerOptions, page};
+use kitty_pager::{KittyDocument, DocItem, KittyImage, PagerOptions, page_with_refresh};
 
 let doc = KittyDocument {
     items: vec![
@@ -61,12 +63,18 @@ let doc = KittyDocument {
     ],
 };
 
-page(doc, PagerOptions::default())?;
+let opts = PagerOptions {
+    term_width: 80,
+    term_height: 24,
+    cell: CellSize::new(10, 20).expect("neither side is zero"),
+};
+
+// Called while idle; returns a new document when there is one to show.
+page_with_refresh(doc, &opts, &mut |_width| None)?;
 ```
 
 ## Dependencies
 
 - `crossterm` — raw mode, alternate screen, key events
-- `base64` — encoding image data for the Kitty protocol
+- `base64` — encoding image data for the Kitty protocol (`src/kitty_graphics.rs`)
 - `anyhow` — error handling
-- `libc` (unix only) — terminal pixel size query via CSI 16t

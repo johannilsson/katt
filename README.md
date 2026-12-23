@@ -167,12 +167,23 @@ Built-in themes: `base16-ocean.dark`, `base16-eighties.dark`,
 
 Run `katt --help` for the full list.
 
+### Shell completions
+
+`katt completions <SHELL>` prints a completion script for `bash`, `zsh`,
+`fish`, `powershell` or `elvish`, for example:
+
+```bash
+katt completions bash > ~/.local/share/bash-completion/completions/katt
+katt completions zsh > ~/.zfunc/_katt     # with ~/.zfunc on $fpath
+katt completions fish > ~/.config/fish/completions/katt.fish
+```
+
 ## Development
 
 ```bash
 cargo build
 cargo test
-cargo clippy --all-features -- -D warnings
+cargo clippy --all-features --all-targets -- -D warnings
 cargo run -- test.md
 ```
 

@@ -40,6 +40,7 @@ minus = { version = "5", features = ["static_output", "dynamic_output", "search"
 
 # CLI argument parsing
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
 
 # Error handling
 anyhow = "1"
@@ -75,3 +76,22 @@ opt-level = 3
 lto = true
 codegen-units = 1
 strip = true
+
+# CI runs clippy with `-D warnings`, so each of these stays fixed once it is.
+[lints.rust]
+# Only the libc calls in `terminal.rs` need it; each says why it is sound.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+# The whole pedantic group, so a lint is on unless it is allowed here, with why.
+pedantic = { level = "warn", priority = -1 }
+# Scaling between pixels and terminal cells is what these casts are for.
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+# The AST walk and the pager's event loop are each one long match on purpose.
+too_many_lines = "allow"
+# Output is built with `push_str(&format!(..))`, which reads better than
+# `write!(..).unwrap()`; the allocations are small next to drawing the terminal.
+format_push_string = "allow"
