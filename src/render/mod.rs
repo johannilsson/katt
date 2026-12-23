@@ -1,8 +1,10 @@
-use anyhow::Result;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::ansi;
 use crate::input::Source;
+use crate::kitty_pager::{DocItem, KittyDocument, KittyImage};
+use crate::terminal::{Background, ImageProtocol};
 
 mod markdown;
 mod code;
@@ -19,11 +21,11 @@ pub use diagrams::DiagramCache;
 
 /// In-progress store that accumulates images captured during Kitty-pager rendering.
 ///
-/// When `Config::kitty_store` is `Some`, `render_dynamic_image` stores RGBA data
+/// With `ImageOutput::Store`, `render_dynamic_image` stores RGBA data
 /// here instead of emitting Kitty escape sequences, and returns a sentinel string
 /// so that `build_kitty_document` can reconstruct the image positions.
 pub struct KittyImageStore {
-    pub images: Vec<crate::kitty_pager::KittyImage>,
+    pub images: Vec<KittyImage>,
     next_id: u32,
 }
 
@@ -42,7 +44,7 @@ impl KittyImageStore {
     ) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        self.images.push(crate::kitty_pager::KittyImage {
+        self.images.push(KittyImage {
             id,
             rgba_data,
             pixel_width,
@@ -51,6 +53,38 @@ impl KittyImageStore {
         });
         id
     }
+
+    /// The image whose id a sentinel gives as `id`.
+    fn get(&self, id: &str) -> Option<&KittyImage> {
+        let id: u32 = id.parse().ok()?;
+        self.images.iter().find(|image| image.id == id)
+    }
+}
+
+/// Where rendered images go.
+#[derive(Clone)]
+pub enum ImageOutput {
+    /// Into the text, as this protocol's escape sequences.
+    Terminal(ImageProtocol),
+    /// Into the store, with a sentinel in the text. Used by the Kitty pager.
+    Store(Rc<RefCell<KittyImageStore>>),
+}
+
+/// What renders Mermaid diagrams.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MermaidRenderer {
+    BuiltIn,
+    /// This `mmdc` binary.
+    Mmdc(String),
+}
+
+/// What renders PlantUML diagrams.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlantUml {
+    /// The local `plantuml`.
+    pub binary: String,
+    /// Base URL of a PlantUML server to try before `binary`.
+    pub server: Option<String>,
 }
 
 /// Rendering configuration passed through the pipeline.
@@ -58,41 +92,53 @@ impl KittyImageStore {
 pub struct Config {
     pub width: u16,
     pub images: bool,
-    pub mermaid: bool,
-    /// Render Mermaid with this `mmdc` instead of the built-in renderer.
-    pub mermaid_binary: Option<String>,
-    pub plantuml: bool,
-    pub plantuml_binary: String,
-    /// Base URL of a PlantUML server to render with before trying `plantuml`.
-    pub plantuml_server: Option<String>,
+    /// `None` shows Mermaid diagrams as their source.
+    pub mermaid: Option<MermaidRenderer>,
+    /// `None` shows PlantUML diagrams as their source.
+    pub plantuml: Option<PlantUml>,
+    /// Name of the syntax highlighting theme, one that `parse_theme` accepts.
     pub theme: String,
-    /// The terminal background; Mermaid diagrams are drawn to match it.
-    pub background: crate::terminal::Background,
-    pub image_protocol: Option<String>,
-    /// When `Some`, images are captured into the store instead of being encoded
-    /// as escape sequences.  Used by the Kitty pager path.
-    pub kitty_store: Option<Rc<RefCell<KittyImageStore>>>,
+    /// The terminal background; diagrams are drawn to match it.
+    pub background: Background,
+    pub image_output: ImageOutput,
     /// Rendered mermaid/PlantUML diagrams, shared by every clone of this
     /// config so re-renders (pager resize, file change) reuse them.
     pub diagram_cache: DiagramCache,
 }
 
+#[cfg(test)]
+impl Config {
+    /// Text only, on a dark terminal of `width` columns: no images, and
+    /// diagrams as their source.
+    fn text_only(width: u16) -> Self {
+        Self {
+            width,
+            images: false,
+            mermaid: None,
+            plantuml: None,
+            theme: "base16-ocean.dark".to_string(),
+            background: Background::Dark,
+            image_output: ImageOutput::Terminal(ImageProtocol::Blocks),
+            diagram_cache: DiagramCache::default(),
+        }
+    }
+}
+
 /// Render all sources to a single ANSI string.
 /// Multiple files are separated by a dim header line.
-pub fn render_all(sources: &[Source], config: &Config) -> Result<String> {
+pub fn render_all(sources: &[Source], config: &Config) -> String {
     let mut output = String::new();
 
     for (i, source) in sources.iter().enumerate() {
         if i > 0 {
             // Separator between files
-            output.push_str(&separator(&source.name, config.width as usize));
+            output.push_str(&separator(&source.name, usize::from(config.width)));
         }
 
-        let rendered = render_document(&source.content, source.base_dir.as_deref(), config)?;
-        output.push_str(&rendered);
+        output.push_str(&render_document(&source.content, source.base_dir.as_deref(), config));
     }
 
-    Ok(output)
+    output
 }
 
 /// Dim separator line naming the next source, sized to the terminal width.
@@ -100,71 +146,44 @@ pub fn render_all(sources: &[Source], config: &Config) -> Result<String> {
 fn separator(name: &str, width: usize) -> String {
     let header = format!(" {name} ");
     let dashes = "─".repeat(width.saturating_sub(header.chars().count() + 2).max(4));
-    format!("\x1b[2m{dashes}{header}{dashes}\x1b[0m\n\n")
+    let line = ansi::styled(ansi::DIM, format!("{dashes}{header}{dashes}"));
+    format!("{line}\n\n")
+}
+
+/// Opens and closes a sentinel. Documents can't hold it: control characters are
+/// replaced before they are parsed.
+const SENTINEL_START: &str = "\x00KITTY:";
+const SENTINEL_END: &str = "\x00\n";
+
+/// Marks the place of the stored image `id` in rendered text.
+fn image_sentinel(id: u32) -> String {
+    format!("{SENTINEL_START}{id}{SENTINEL_END}")
 }
 
 /// Build a `KittyDocument` from a rendered ANSI string and the image store.
 ///
-/// The `rendered` string contains sentinel tokens of the form
-/// `\x00KITTY:{id}:{cols}:{pw}:{ph}\x00\n` at the position of each image.
-/// This function splits the string on those sentinels and builds a
-/// `Vec<DocItem>` interleaving text and image items.
-pub fn build_kitty_document(
-    rendered: &str,
-    store: &KittyImageStore,
-) -> crate::kitty_pager::KittyDocument {
-    use crate::kitty_pager::{DocItem, KittyDocument};
-
+/// Splits the string on the sentinels that `image_sentinel` makes, and puts
+/// the image each one names in its place.
+pub fn build_kitty_document(rendered: &str, store: &KittyImageStore) -> KittyDocument {
     let mut items = Vec::new();
+    let push_text = |items: &mut Vec<DocItem>, text: &str| {
+        if !text.is_empty() {
+            items.push(DocItem::Text(text.to_string()));
+        }
+    };
+
     let mut remaining = rendered;
-
-    while let Some(start) = remaining.find("\x00KITTY:") {
-        // Text before the sentinel.
-        let text_part = &remaining[..start];
-        if !text_part.is_empty() {
-            items.push(DocItem::Text(text_part.to_string()));
-        }
-
-        // Find the closing \x00 after "KITTY:..."
-        let after_marker = &remaining[start + 1..]; // skip the opening \x00
-        if let Some(end) = after_marker.find('\x00') {
-            let sentinel = &after_marker[..end]; // "KITTY:{id}:{cols}:{pw}:{ph}"
-            remaining = &after_marker[end + 1..]; // skip closing \x00
-            // Skip the trailing newline emitted by the sentinel format.
-            if remaining.starts_with('\n') {
-                remaining = &remaining[1..];
-            }
-
-            if let Some(img) = parse_sentinel(sentinel, store) {
-                items.push(DocItem::Image(img));
-            }
-        } else {
+    while let Some((text, rest)) = remaining.split_once(SENTINEL_START) {
+        let Some((id, rest)) = rest.split_once(SENTINEL_END) else {
             break;
-        }
+        };
+        push_text(&mut items, text);
+        items.extend(store.get(id).cloned().map(DocItem::Image));
+        remaining = rest;
     }
-
-    if !remaining.is_empty() {
-        items.push(DocItem::Text(remaining.to_string()));
-    }
+    push_text(&mut items, remaining);
 
     KittyDocument { items }
-}
-
-fn parse_sentinel(sentinel: &str, store: &KittyImageStore) -> Option<crate::kitty_pager::KittyImage> {
-    // sentinel = "KITTY:{id}:{cols}:{pw}:{ph}"
-    let rest = sentinel.strip_prefix("KITTY:")?;
-    let mut parts = rest.splitn(4, ':');
-    let id: u32 = parts.next()?.parse().ok()?;
-    let cols: u16 = parts.next()?.parse().ok()?;
-
-    let img = store.images.iter().find(|i| i.id == id)?;
-    Some(crate::kitty_pager::KittyImage {
-        id: img.id,
-        rgba_data: img.rgba_data.clone(),
-        pixel_width: img.pixel_width,
-        pixel_height: img.pixel_height,
-        display_cols: if cols == 0 { None } else { Some(cols) },
-    })
 }
 
 #[cfg(test)]
@@ -186,7 +205,7 @@ mod tests {
         assert_eq!(s.chars().filter(|c| *c == '─').count(), 8);
     }
 
-    fn make_store_with_image()-> KittyImageStore {
+    fn make_store_with_image() -> KittyImageStore {
         let mut store = KittyImageStore::new();
         store.push(vec![0u8; 4 * 10 * 10], 10, 10, Some(20));
         store
@@ -198,8 +217,8 @@ mod tests {
         let doc = build_kitty_document("hello\nworld", &store);
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
-            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "hello\nworld"),
-            _ => panic!("expected Text"),
+            DocItem::Text(s) => assert_eq!(s, "hello\nworld"),
+            DocItem::Image(_) => panic!("expected Text"),
         }
     }
 
@@ -207,36 +226,35 @@ mod tests {
     fn build_kitty_document_parses_sentinel() {
         let store = make_store_with_image();
         // The image was assigned id=1, cols=20.
-        let rendered = "before\n\x00KITTY:1:20:10:10\x00\nafter";
-        let doc = build_kitty_document(rendered, &store);
+        let rendered = format!("before\n{}after", image_sentinel(1));
+        let doc = build_kitty_document(&rendered, &store);
         assert_eq!(doc.items.len(), 3);
         match &doc.items[0] {
-            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "before\n"),
-            _ => panic!("expected Text"),
+            DocItem::Text(s) => assert_eq!(s, "before\n"),
+            DocItem::Image(_) => panic!("expected Text"),
         }
         match &doc.items[1] {
-            crate::kitty_pager::DocItem::Image(img) => {
+            DocItem::Image(img) => {
                 assert_eq!(img.id, 1);
                 assert_eq!(img.display_cols, Some(20));
             }
-            _ => panic!("expected Image"),
+            DocItem::Text(_) => panic!("expected Image"),
         }
         match &doc.items[2] {
-            crate::kitty_pager::DocItem::Text(s) => assert_eq!(s, "after"),
-            _ => panic!("expected Text"),
+            DocItem::Text(s) => assert_eq!(s, "after"),
+            DocItem::Image(_) => panic!("expected Text"),
         }
     }
 
     #[test]
-    fn build_kitty_document_zero_cols_means_none() {
+    fn build_kitty_document_keeps_an_image_at_natural_size() {
         let mut store = KittyImageStore::new();
         store.push(vec![0u8; 4], 1, 1, None);
-        let rendered = "\x00KITTY:1:0:1:1\x00\n";
-        let doc = build_kitty_document(rendered, &store);
+        let doc = build_kitty_document(&image_sentinel(1), &store);
         assert_eq!(doc.items.len(), 1);
         match &doc.items[0] {
-            crate::kitty_pager::DocItem::Image(img) => assert_eq!(img.display_cols, None),
-            _ => panic!("expected Image"),
+            DocItem::Image(img) => assert_eq!(img.display_cols, None),
+            DocItem::Text(_) => panic!("expected Image"),
         }
     }
 }
