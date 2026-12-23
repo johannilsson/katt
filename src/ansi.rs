@@ -11,6 +11,8 @@ pub const BOLD: &str = "\x1b[1m";
 pub const DIM: &str = "\x1b[2m";
 pub const ITALIC: &str = "\x1b[3m";
 pub const REVERSE: &str = "\x1b[7m";
+/// The terminal's own text colour, what coloured spans go back to by default.
+pub const DEFAULT_FG: &str = "\x1b[39m";
 
 /// `text` in `style`, one or more SGR sequences, with a reset after it.
 pub fn styled(style: &str, text: impl Display) -> String {

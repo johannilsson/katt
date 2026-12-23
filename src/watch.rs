@@ -1,5 +1,5 @@
-//! Change detection for the pager: while paging, the markdown files are polled
-//! so edits made to them show up live.
+//! Change detection for the pager: while paging, the markdown files (and, with
+//! `--annotations`, their Folio sidecars) are polled so edits show up live.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,8 @@ use crate::input::{self, Source};
 /// How often the pagers check for changes while idle.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// What identifies a version of a file. Editors that save by renaming a temp
-/// file over the original change both, so mtime and length are enough.
+/// What identifies a version of a file. Editors, and Folio, save by renaming a
+/// temp file over the original, which changes both, so mtime and length are enough.
 #[derive(PartialEq)]
 struct Stamp {
     modified: SystemTime,
@@ -22,6 +22,25 @@ struct WatchedFile {
     path: PathBuf,
     /// The version last seen; `None` while the file can't be read.
     stamp: Option<Stamp>,
+}
+
+/// Which files a view of some sources is kept in step with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watched {
+    Sources,
+    /// The sources, and the Folio sidecar of each, which may not exist yet.
+    #[cfg(feature = "annotations")]
+    SourcesAndSidecars,
+}
+
+impl Watched {
+    fn paths(self, source: &Path) -> Vec<PathBuf> {
+        match self {
+            Self::Sources => vec![source.to_path_buf()],
+            #[cfg(feature = "annotations")]
+            Self::SourcesAndSidecars => vec![source.to_path_buf(), folio::location::folio_path(source)],
+        }
+    }
 }
 
 pub struct Watcher {
@@ -37,10 +56,11 @@ impl Watcher {
         Self { files }
     }
 
-    /// Watches every file source. `None` when there is nothing to watch,
-    /// e.g. only stdin.
-    pub fn for_sources(sources: &[Source]) -> Option<Self> {
-        let paths: Vec<PathBuf> = sources.iter().filter_map(|s| s.path.clone()).collect();
+    /// Watches the files that `watched` names for every file source. `None`
+    /// when there is nothing to watch, e.g. only stdin.
+    pub fn for_sources(sources: &[Source], watched: Watched) -> Option<Self> {
+        let paths: Vec<PathBuf> =
+            sources.iter().filter_map(|s| s.path.as_deref()).flat_map(|p| watched.paths(p)).collect();
         (!paths.is_empty()).then(|| Self::new(paths))
     }
 
@@ -85,8 +105,8 @@ pub struct LiveView {
 
 impl LiveView {
     /// Starts watching `sources`, which are about to be rendered at `width`.
-    pub fn new(sources: Vec<Source>, width: u16, width_mode: WidthMode) -> Self {
-        Self { watcher: Watcher::for_sources(&sources), sources, width_mode, rendered_width: width }
+    pub fn new(sources: Vec<Source>, width: u16, width_mode: WidthMode, watched: Watched) -> Self {
+        Self { watcher: Watcher::for_sources(&sources, watched), sources, width_mode, rendered_width: width }
     }
 
     /// What `render` makes of the sources as they are now.
@@ -164,10 +184,27 @@ mod tests {
         let md = dir.path().join("a.md");
         fs::write(&md, "x").unwrap();
 
-        let mut w = Watcher::for_sources(&[source(Some(md.clone())), source(None)]).unwrap();
+        let mut w = Watcher::for_sources(&[source(Some(md.clone())), source(None)], Watched::Sources).unwrap();
         assert_eq!(w.files.len(), 1);
         assert!(!w.changed());
         fs::write(&md, "changed").unwrap();
+        assert!(w.changed());
+    }
+
+    #[cfg(feature = "annotations")]
+    #[test]
+    fn for_sources_watches_files_and_their_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("a.md");
+        fs::write(&md, "x").unwrap();
+
+        let mut w = Watcher::for_sources(&[source(Some(md.clone()))], Watched::SourcesAndSidecars).unwrap();
+        assert_eq!(w.files.len(), 2);
+        assert!(!w.changed());
+        // The sidecar lives under a `.folio` directory that may not exist yet.
+        let sidecar = folio::location::folio_path(&md);
+        fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        fs::write(sidecar, "{}").unwrap();
         assert!(w.changed());
     }
 
@@ -177,12 +214,12 @@ mod tests {
     }
 
     fn view_of(path: &Path, width: u16, mode: WidthMode) -> LiveView {
-        LiveView::new(input::collect(&[path.to_path_buf()]).unwrap(), width, mode)
+        LiveView::new(input::collect(&[path.to_path_buf()]).unwrap(), width, mode, Watched::Sources)
     }
 
     #[test]
     fn a_view_follows_the_terminal_width() {
-        let mut view = LiveView::new(vec![source(None)], 80, WidthMode::FollowsTerminal);
+        let mut view = LiveView::new(vec![source(None)], 80, WidthMode::FollowsTerminal, Watched::Sources);
         assert_eq!(refreshed(&mut view, 80), None);
         assert_eq!(refreshed(&mut view, 120), Some((String::new(), 120)));
         assert_eq!(refreshed(&mut view, 120), None);
@@ -193,7 +230,7 @@ mod tests {
 
     #[test]
     fn a_pinned_view_ignores_the_terminal_width() {
-        let mut view = LiveView::new(vec![source(None)], 50, WidthMode::Pinned);
+        let mut view = LiveView::new(vec![source(None)], 50, WidthMode::Pinned, Watched::Sources);
         assert_eq!(refreshed(&mut view, 120), None);
         assert_eq!(view.render(|_, width| width), 50);
     }
@@ -219,6 +256,6 @@ mod tests {
 
     #[test]
     fn for_sources_has_nothing_to_watch_for_stdin() {
-        assert!(Watcher::for_sources(&[source(None)]).is_none());
+        assert!(Watcher::for_sources(&[source(None)], Watched::Sources).is_none());
     }
 }

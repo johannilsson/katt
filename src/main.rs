@@ -18,7 +18,7 @@ mod watch;
 
 use render::ImageOutput;
 use terminal::ImageProtocol;
-use watch::{LiveView, WidthMode};
+use watch::{LiveView, Watched, WidthMode};
 
 #[derive(Parser)]
 #[command(
@@ -83,6 +83,11 @@ struct Cli {
     /// Image rendering protocol override
     #[arg(long, value_name = "PROTOCOL", value_enum, default_value_t = ImageProtocolArg::Auto)]
     image_protocol: ImageProtocolArg,
+
+    /// Show pending Folio annotations (from the file's .folio sidecar) over the text
+    #[cfg(feature = "annotations")]
+    #[arg(long)]
+    annotations: bool,
 }
 
 /// The values of `--background`.
@@ -164,6 +169,10 @@ fn render_config(cli: &Cli) -> render::Config {
         theme: cli.theme.clone().unwrap_or_else(|| default_theme(background).to_string()),
         background,
         image_output: render::ImageOutput::Terminal(cli.image_protocol.resolve()),
+        #[cfg(feature = "annotations")]
+        annotations: cli.annotations,
+        #[cfg(feature = "annotations")]
+        overlay: None,
         diagram_cache: render::DiagramCache::default(),
     }
 }
@@ -191,6 +200,17 @@ fn resolve_width(flag: Option<u16>, columns_env: Option<&str>, detect: impl FnOn
     .unwrap_or_else(detect)
 }
 
+/// With `--annotations`, a paged view follows Folio's sidecars too.
+#[cfg(feature = "annotations")]
+fn watched(cli: &Cli) -> Watched {
+    if cli.annotations { Watched::SourcesAndSidecars } else { Watched::Sources }
+}
+
+#[cfg(not(feature = "annotations"))]
+fn watched(_: &Cli) -> Watched {
+    Watched::Sources
+}
+
 fn run(files: &[PathBuf], cli: &Cli) -> Result<()> {
     let config = render_config(cli);
     let sources = input::collect(files)?;
@@ -203,7 +223,7 @@ fn run(files: &[PathBuf], cli: &Cli) -> Result<()> {
     // An explicit --width pins the layout; otherwise the pager follows the
     // terminal as it is resized.
     let width_mode = if cli.width.is_some() { WidthMode::Pinned } else { WidthMode::FollowsTerminal };
-    let view = LiveView::new(sources, config.width, width_mode);
+    let view = LiveView::new(sources, config.width, width_mode, watched(cli));
     match config.image_output {
         ImageOutput::Terminal(ImageProtocol::Kitty) if config.images => page_with_images(view, &config),
         // The minus pager only handles CSI sequences; iTerm2 OSC sequences would

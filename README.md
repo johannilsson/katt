@@ -53,6 +53,9 @@ To build from source instead:
 git clone https://github.com/johannilsson/katt
 cd katt
 cargo install --path .
+
+# With Folio annotations (--annotations)
+cargo install --path . --features annotations
 ```
 
 ### Mermaid diagrams
@@ -123,6 +126,17 @@ Mermaid uses its dark theme and PlantUML its dark mode (PlantUML
 1.2023.13 or later; diagrams from `--plantuml-server` stay light); on a light
 background, both draw light and code is highlighted with `base16-ocean.light`.
 Override with `--background dark|light`.
+
+## Folio annotations
+
+Built with the `annotations` feature, `katt --annotations FILE.md` shows the pending
+annotations from the file's [Folio](https://github.com/johannilsson/folio) sidecar
+(`.folio/…`) over the text: the changes drawn in place and numbered, each comment and its
+replies under the paragraph, heading or table it belongs to. It only reads the sidecar;
+accept and reject them with `folio` or the Folio app.
+
+In the pager the sidecar is followed too: when it changes, katt re-renders, so new
+comments and edits show up without restarting.
 
 ## Paging
 
