@@ -1000,10 +1000,10 @@ fn decode_entity(name: &str) -> Option<char> {
     Some(c)
 }
 
-/// Replace terminal control characters with U+FFFD so document content can't
+/// Replace terminal control characters with U+FFFD so what is read from a file can't
 /// inject escape sequences (clear screen, retitle window, OSC 52 clipboard
 /// writes, fake hyperlinks, ...). Tab, line feed and carriage return are kept.
-fn sanitize_control_chars(s: &str) -> String {
+pub fn sanitize_control_chars(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\t' | '\n' | '\r' => c,

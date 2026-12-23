@@ -7,6 +7,7 @@
 //! Read-only: accepting and rejecting stay with `folio accept` / `folio reject`.
 
 use crate::ansi::{styled, BOLD, DEFAULT_FG, DIM};
+use crate::render::markdown::sanitize_control_chars;
 use crate::render::{render_document, Config};
 use folio::sidecar::{Annotation, AnnotationKind, Sidecar};
 use std::cell::RefCell;
@@ -47,7 +48,9 @@ impl Overlay {
         if !sidecar_path.exists() {
             return Ok(None);
         }
-        let sidecar = Sidecar::load(&sidecar_path)?;
+        // The error quotes the line of the sidecar that can't be read.
+        let sidecar = Sidecar::load(&sidecar_path)
+            .map_err(|e| anyhow::anyhow!(sanitize_control_chars(&e.to_string())))?;
         Ok(Self::new(markdown, sidecar.annotations))
     }
 
@@ -55,7 +58,8 @@ impl Overlay {
         let mut marks: Vec<Mark> = annotations
             .into_iter()
             .filter(|a| !a.resolved)
-            .map(|a| Mark { number: 0, range: a.anchor(markdown), annotation: a })
+            // Anchored as written, as that is what the text is searched for.
+            .map(|a| Mark { number: 0, range: a.anchor(markdown), annotation: sanitized(a) })
             .collect();
         if marks.is_empty() {
             return None;
@@ -199,6 +203,18 @@ impl Overlay {
         }
         out
     }
+}
+
+/// `a` with no control characters in its text, all of which can end up in the
+/// terminal: a sidecar is no more trusted than the document it belongs to.
+fn sanitized(mut a: Annotation) -> Annotation {
+    let own = [&mut a.id, &mut a.author, &mut a.context_before];
+    let optional = [&mut a.target, &mut a.replacement, &mut a.comment].into_iter().flatten();
+    let replies = a.replies.iter_mut().flat_map(|r| [&mut r.author, &mut r.body]);
+    for text in own.into_iter().chain(optional).chain(replies) {
+        *text = sanitize_control_chars(text);
+    }
+    a
 }
 
 /// Where a mark's number and replacement go, for a mark that ends a text node.
@@ -525,6 +541,59 @@ mod tests {
         let md = "| Step |\n|---|\n| one<br>two[^n] |\n\n[^n]: note\n";
         let out = render(md, vec![ann(AnnotationKind::Highlight, "", Some("one"), None)]);
         assert!(out.contains(&format!("{PURPLE_BG}one{PURPLE_BG_OFF}{} two[n]", marker(1, DEFAULT_FG))), "{out:?}");
+    }
+
+    const PAYLOAD: &str = "\x1b]0;pwned\x07\u{9b}2J";
+
+    #[test]
+    fn a_sidecar_cannot_send_escape_sequences() {
+        let evil = |field: &str| format!("{field}{PAYLOAD}");
+        for kind in [
+            AnnotationKind::Replace,
+            AnnotationKind::Delete,
+            AnnotationKind::Insert,
+            AnnotationKind::Highlight,
+            AnnotationKind::Comment,
+        ] {
+            // Drawn in the text, where it anchors, and listed at the end.
+            let inline = ann(kind.clone(), "Ship it ", Some("today"), Some(&evil("replacement")));
+            let mut leftover = ann(kind.clone(), &evil("before"), Some(&evil("target")), Some(&evil("replacement")));
+            leftover.id = evil("id");
+            leftover.author = evil("author");
+            leftover.comment = Some(evil("comment"));
+            leftover.replies.push(folio::sidecar::ThreadReply {
+                id: "r1".into(),
+                author: evil("replier"),
+                source: AnnotationSource::Local,
+                body: evil("reply"),
+                created: String::new(),
+            });
+            let out = render("Ship it today.\n", vec![inline, leftover]);
+            assert!(out.contains("not found in document"), "{kind}: {out:?}");
+            for field in ["id", "author", "comment", "replier", "reply"] {
+                assert!(out.contains(&format!("{field}\u{FFFD}]0;pwned")), "{kind}: no {field} in {out:?}");
+            }
+            assert!(!out.contains("\x1b]") && !out.contains(['\x07', '\u{9b}']), "{kind}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn an_annotation_on_text_with_control_characters_still_anchors() {
+        let a = ann(AnnotationKind::Delete, "Ship ", Some("i\x07t"), None);
+        let overlay = Overlay::new("Ship i\x07t today.\n", vec![a]).unwrap();
+        assert_eq!(overlay.marks[0].range, Some((5, 8)));
+    }
+
+    #[test]
+    fn an_unreadable_sidecar_is_reported_without_its_escape_sequences() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        let sidecar = folio::location::folio_path(&file);
+        std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        std::fs::write(&sidecar, format!("{{\"version\": {PAYLOAD}}}")).unwrap();
+        let error = Overlay::load(&file, "x\n").err().expect("the sidecar is invalid").to_string();
+        assert!(error.contains("\u{FFFD}]0;pwned"), "{error:?}");
+        assert!(!error.contains(['\x1b', '\x07', '\u{9b}']), "{error:?}");
     }
 
     #[test]
