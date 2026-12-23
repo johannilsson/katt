@@ -1,62 +1,28 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::HashSet;
 
-use crate::kitty_pager::document::{DocItem, KittyDocument};
+use crate::ansi;
+use crate::kitty_graphics::{transmit, Transmission};
+use crate::kitty_pager::document::{DocItem, KittyDocument, KittyImage};
+use crate::terminal::CellSize;
 
 /// A single terminal row in the laid-out document.
-pub(crate) struct LayoutEntry {
-    /// Which item in `KittyDocument::items` this entry belongs to.
-    pub item_idx: usize,
-    /// Content kind.
-    pub kind: EntryKind,
-}
-
-pub(crate) enum EntryKind {
+#[derive(Debug, PartialEq)]
+pub(crate) enum LayoutEntry {
     Text(String),
     /// One terminal row of an image.  An image spanning N rows produces N
     /// consecutive entries with `row_in_image` going from 0 to N−1.
     ImageRow {
+        /// Where the image is in `KittyDocument::items`.
+        item_idx: usize,
         row_in_image: u32,
         total_rows: u32,
     },
 }
 
-/// Strip ANSI escape sequences (CSI and APC/OSC/PM) from `s`, returning plain text.
-pub(crate) fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.next() {
-                Some('[') => {
-                    // CSI sequence: skip until a final byte (ASCII 0x40–0x7E).
-                    for c2 in chars.by_ref() {
-                        if ('\x40'..='\x7e').contains(&c2) {
-                            break;
-                        }
-                    }
-                }
-                Some(intro @ ('_' | ']' | '^' | 'P')) => {
-                    // APC / OSC / PM / DCS: skip until String Terminator (\x1b\\) or BEL.
-                    let _ = intro;
-                    loop {
-                        match chars.next() {
-                            Some('\x1b') => {
-                                chars.next(); // consume '\\'
-                                break;
-                            }
-                            Some('\x07') | None => break,
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
+/// Whether the visible text of `line` contains `query`, which is lowercase,
+/// in any case.
+pub(crate) fn line_matches(line: &str, query: &str) -> bool {
+    ansi::strip(line).to_lowercase().contains(query)
 }
 
 /// Wrap `line` in reverse video, re-enabling it after every SGR sequence in
@@ -64,7 +30,7 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 /// cut the highlight short.
 pub(crate) fn highlight_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + 16);
-    out.push_str("\x1b[7m");
+    out.push_str(ansi::REVERSE);
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
         out.push(c);
@@ -76,9 +42,9 @@ pub(crate) fn highlight_line(line: &str) -> String {
                 out.push('[');
                 for c2 in chars.by_ref() {
                     out.push(c2);
-                    if ('\x40'..='\x7e').contains(&c2) {
+                    if ansi::ends_csi(c2) {
                         if c2 == 'm' {
-                            out.push_str("\x1b[7m");
+                            out.push_str(ansi::REVERSE);
                         }
                         break;
                     }
@@ -88,7 +54,7 @@ pub(crate) fn highlight_line(line: &str) -> String {
             None => {}
         }
     }
-    out.push_str("\x1b[0m");
+    out.push_str(ansi::RESET);
     out
 }
 
@@ -97,266 +63,189 @@ pub(crate) fn highlight_line(line: &str) -> String {
 /// Text items are split on `\n`; each line becomes one `LayoutEntry`.
 /// Image items are expanded into one entry **per terminal row** so that
 /// scrolling is row-granular and partial images can be displayed.
-///
-/// Both `cell_px_width` and `cell_px_height` are needed because images with
-/// `display_cols` set are scaled by the terminal — the displayed pixel height
-/// depends on the scale factor derived from `display_cols * cell_px_width`.
-pub(crate) fn layout(doc: &KittyDocument, cell_px_width: u32, cell_px_height: u32) -> Vec<LayoutEntry> {
-    let cell_h = cell_px_height.max(1);
-    let cell_w = cell_px_width.max(1);
+pub(crate) fn layout(doc: &KittyDocument, cell: CellSize) -> Vec<LayoutEntry> {
     let mut entries = Vec::new();
-
-    for (idx, item) in doc.items.iter().enumerate() {
+    for (item_idx, item) in doc.items.iter().enumerate() {
         match item {
-            DocItem::Text(s) => {
-                for line in s.split('\n') {
-                    entries.push(LayoutEntry {
-                        item_idx: idx,
-                        kind: EntryKind::Text(line.to_string()),
-                    });
-                }
-            }
+            DocItem::Text(s) => entries.extend(s.split('\n').map(|line| LayoutEntry::Text(line.to_string()))),
             DocItem::Image(img) => {
-                // When display_cols is set, the Kitty terminal scales the
-                // image to that many columns (preserving aspect ratio).
-                // We must compute the displayed pixel height after scaling
-                // so the layout row count matches what the terminal renders.
-                let displayed_height = if let Some(cols) = img.display_cols {
-                    let display_width_px = cols as u32 * cell_w;
-                    let pw = img.pixel_width.max(1);
-                    ((img.pixel_height as u64 * display_width_px as u64) / pw as u64) as u32
-                } else {
-                    img.pixel_height
-                };
-                let total_rows = displayed_height.div_ceil(cell_h).max(1);
-                for row in 0..total_rows {
-                    entries.push(LayoutEntry {
-                        item_idx: idx,
-                        kind: EntryKind::ImageRow {
-                            row_in_image: row,
-                            total_rows,
-                        },
-                    });
-                }
+                let total_rows = img.rows(cell);
+                entries.extend((0..total_rows).map(|row_in_image| LayoutEntry::ImageRow { item_idx, row_in_image, total_rows }));
             }
         }
     }
     entries
 }
 
-/// Render a full screen frame to a `String`.
-///
-/// Images are placed with source-rectangle cropping (`y=`, `r=`) so that
-/// partially-visible images render correctly when scrolled.  Pixel data is
-/// transmitted once (`a=T`) and re-placed cheaply (`a=p`) on subsequent frames.
-///
-/// `search_query`: when non-empty, text lines whose plain content contains the
-/// query (case-insensitive) are rendered with reverse-video highlighting.
-///
-/// `status_text`: appended to the status bar.  Pass the search prompt during
-/// input mode, the active query indicator in normal mode, or an empty string.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_frame(
-    doc: &KittyDocument,
-    layout: &[LayoutEntry],
-    top_entry: usize,
-    screen_rows: u16,
-    cell_px_width: u32,
-    cell_px_height: u32,
-    transmitted: &mut HashSet<u32>,
-    search_query: &str,
-    status_text: &str,
-) -> String {
-    let mut out = String::new();
+/// Move the cursor to the start of `row`, counted from 0.
+fn move_to_row(row: u32) -> String {
+    format!("\x1b[{};1H", row + 1)
+}
 
-    // Delete all image placements (keeps cached pixel data).
-    out.push_str("\x1b_Ga=d,d=a,q=2;\x1b\\");
-    // Cursor home — no screen clear.
-    out.push_str("\x1b[H");
+/// One screenful of a document, with a status bar on the last row.
+pub(crate) struct Frame<'a> {
+    pub doc: &'a KittyDocument,
+    pub layout: &'a [LayoutEntry],
+    /// The entry on the first row.
+    pub top_entry: usize,
+    pub screen_rows: u16,
+    pub cell: CellSize,
+    /// When non-empty, text lines whose plain content contains it
+    /// (case-insensitive) are shown in reverse video.
+    pub search_query: &'a str,
+    /// Shown in the status bar: the search prompt during input mode, the
+    /// active query in normal mode, or nothing.
+    pub status_text: &'a str,
+}
 
-    let max_content_rows = screen_rows.saturating_sub(1) as u32;
-    let mut rows_rendered: u32 = 0;
-    // Track which images have already been placed in this frame so we skip
-    // their continuation rows.
-    let mut placed_images: HashSet<usize> = HashSet::new();
-    let query_lower = search_query.to_lowercase();
+impl Frame<'_> {
+    /// Render the frame to a `String`.
+    ///
+    /// Images are placed with source-rectangle cropping (`y=`, `r=`) so that
+    /// partially-visible images render correctly when scrolled.  Pixel data is
+    /// transmitted once (`a=t`) and re-placed cheaply (`a=p`) on subsequent
+    /// frames; `transmitted` holds the ids of the images the terminal has.
+    pub(crate) fn render(&self, transmitted: &mut HashSet<u32>) -> String {
+        let mut out = String::new();
 
-    for entry in layout.iter().skip(top_entry) {
-        if rows_rendered >= max_content_rows {
-            break;
-        }
+        // Delete all image placements (keeps cached pixel data).
+        out.push_str("\x1b_Ga=d,d=a,q=2;\x1b\\");
+        // Cursor home — no screen clear.
+        out.push_str("\x1b[H");
 
-        match &entry.kind {
-            EntryKind::Text(line) => {
-                let highlighted = !query_lower.is_empty()
-                    && strip_ansi(line).to_lowercase().contains(&query_lower);
-                // Clear the row before writing, not after: with autowrap off,
-                // a full-width line leaves the cursor on the last column, and
-                // erasing from there would wipe out its last character.
-                out.push_str("\x1b[2K");
-                if highlighted {
-                    out.push_str(&highlight_line(line));
-                } else {
-                    out.push_str(line);
-                }
-                out.push_str("\r\n");
-                rows_rendered += 1;
+        let max_content_rows = u32::from(self.screen_rows.saturating_sub(1));
+        let mut rows_rendered: u32 = 0;
+        // Track which images have already been placed in this frame so we skip
+        // their continuation rows.
+        let mut placed_images: HashSet<usize> = HashSet::new();
+        let query_lower = self.search_query.to_lowercase();
+
+        for entry in self.layout.iter().skip(self.top_entry) {
+            if rows_rendered >= max_content_rows {
+                break;
             }
-            EntryKind::ImageRow {
-                row_in_image,
-                total_rows,
-            } => {
-                if placed_images.contains(&entry.item_idx) {
-                    // Already placed this image — skip continuation row.
-                    continue;
-                }
 
-                let item = &doc.items[entry.item_idx];
-                if let DocItem::Image(img) = item {
-                    let remaining_image = total_rows - row_in_image;
-                    let remaining_screen = max_content_rows - rows_rendered;
-                    let visible_rows = remaining_image.min(remaining_screen);
-
-                    // When display_cols is set the terminal scales the image,
-                    // so source-pixel coordinates differ from display-pixel
-                    // coordinates.  Scale crop values by pixel_width /
-                    // (display_cols * cell_px_width) to convert display→source.
-                    let (crop_top_px, raw_src_h) = if let Some(cols) = img.display_cols {
-                        let display_w = cols as u64 * cell_px_width as u64;
-                        let pw = img.pixel_width as u64;
-                        let top = (*row_in_image as u64 * cell_px_height as u64 * pw / display_w) as u32;
-                        let h = (visible_rows as u64 * cell_px_height as u64 * pw / display_w) as u32;
-                        (top, h)
+            match entry {
+                LayoutEntry::Text(line) => {
+                    // Clear the row before writing, not after: with autowrap off,
+                    // a full-width line leaves the cursor on the last column, and
+                    // erasing from there would wipe out its last character.
+                    out.push_str("\x1b[2K");
+                    if !query_lower.is_empty() && line_matches(line, &query_lower) {
+                        out.push_str(&highlight_line(line));
                     } else {
-                        (row_in_image * cell_px_height, visible_rows * cell_px_height)
+                        out.push_str(line);
+                    }
+                    out.push_str("\r\n");
+                    rows_rendered += 1;
+                }
+                LayoutEntry::ImageRow { item_idx, row_in_image, total_rows } => {
+                    if !placed_images.insert(*item_idx) {
+                        // Already placed this image — skip continuation row.
+                        continue;
+                    }
+                    let DocItem::Image(img) = &self.doc.items[*item_idx] else {
+                        unreachable!("layout makes image rows from images only");
                     };
-                    // Clamp source height to actual remaining pixels.
-                    let src_h = raw_src_h.min(img.pixel_height.saturating_sub(crop_top_px));
-                    let needs_crop =
-                        *row_in_image > 0 || visible_rows < *total_rows;
+                    let visible_rows = (total_rows - row_in_image).min(max_content_rows - rows_rendered);
 
                     // Clear every row the image will occupy.  Kitty
                     // images are virtual overlays — they float on top of
                     // the text grid.  Without clearing, text from a
                     // previous frame bleeds through under the image.
-                    for r in 0..visible_rows {
-                        let clear_row = rows_rendered + r + 1; // 1-based
-                        out.push_str(&format!("\x1b[{clear_row};1H\x1b[K"));
+                    for row in rows_rendered..rows_rendered + visible_rows {
+                        out.push_str(&move_to_row(row));
+                        out.push_str("\x1b[K");
                     }
                     // Return cursor to image start row for placement.
-                    let img_row = rows_rendered + 1; // 1-based
-                    out.push_str(&format!("\x1b[{img_row};1H"));
+                    out.push_str(&move_to_row(rows_rendered));
 
-                    // Compute effective display columns.  When display_cols
-                    // is None (image narrower than terminal), we still need
-                    // to anchor the width via `c=` whenever `r=` is used for
-                    // cropping — otherwise the terminal may scale the image
-                    // to fill the full terminal width.
-                    let effective_cols = img.display_cols.unwrap_or_else(|| {
-                        let cell_w = cell_px_width.max(1);
-                        (img.pixel_width / cell_w).max(1) as u16
-                    });
-
-                    if !transmitted.contains(&img.id) {
-                        out.push_str(&kitty_transmit(img));
-                        transmitted.insert(img.id);
+                    if transmitted.insert(img.id) {
+                        // Sending the data apart from placing it avoids visual
+                        // artifacts during the transfer (the terminal never
+                        // shows a partially-received image) and leaves the
+                        // cached image at its full resolution.
+                        let store = Transmission::Store { id: img.id };
+                        out.push_str(&transmit(&img.rgba_data, img.pixel_width, img.pixel_height, store));
                     }
-                    out.push_str(&kitty_place(img, effective_cols, needs_crop, crop_top_px, src_h, visible_rows));
+                    let crop = (visible_rows < *total_rows).then(|| {
+                        let top_px = img.source_height(*row_in_image, self.cell);
+                        Crop {
+                            top_px,
+                            // No more than the pixels that remain.
+                            height_px: img
+                                .source_height(visible_rows, self.cell)
+                                .min(img.pixel_height.saturating_sub(top_px)),
+                            rows: visible_rows,
+                        }
+                    });
+                    out.push_str(&place(img, self.cell, crop));
 
-                    placed_images.insert(entry.item_idx);
-                    rows_rendered += visible_rows;
                     // Position cursor at the row after the image.
-                    let next_row = rows_rendered + 1; // 1-based
-                    out.push_str(&format!("\x1b[{next_row};1H"));
+                    rows_rendered += visible_rows;
+                    out.push_str(&move_to_row(rows_rendered));
                 }
             }
         }
+
+        // Clear remaining rows below content.
+        for _ in rows_rendered..max_content_rows {
+            out.push_str("\x1b[K\r\n");
+        }
+
+        out.push_str(&self.status_bar());
+        out
     }
 
-    // Clear remaining rows below content.
-    while rows_rendered < max_content_rows {
-        out.push_str("\x1b[K\r\n");
-        rows_rendered += 1;
+    fn status_bar(&self) -> String {
+        // An empty document is shown to its end.
+        let pct = ((self.top_entry + 1) * 100).checked_div(self.layout.len()).unwrap_or(100).min(100);
+        let text = if self.status_text.is_empty() {
+            format!(" {pct}%")
+        } else {
+            format!(" {pct}%  {}", self.status_text)
+        };
+        format!("\x1b[{};1H\x1b[2K{}", self.screen_rows, ansi::styled(ansi::REVERSE, text))
     }
+}
 
-    // Status bar.
-    let total = layout.len();
-    let pct = ((top_entry + 1) * 100).checked_div(total).unwrap_or(100).min(100);
-    if status_text.is_empty() {
-        out.push_str(&format!(
-            "\x1b[{row};1H\x1b[2K\x1b[7m {pct}%\x1b[0m",
-            row = screen_rows
-        ));
-    } else {
-        out.push_str(&format!(
-            "\x1b[{row};1H\x1b[2K\x1b[7m {pct}%  {status_text}\x1b[0m",
-            row = screen_rows
-        ));
-    }
-
-    out
+/// The part of an image that is on screen, when that is not all of it.
+#[derive(Clone, Copy)]
+struct Crop {
+    /// Pixels of the image above the part shown.
+    top_px: u32,
+    /// Pixels of the image the part shown is high.
+    height_px: u32,
+    /// Terminal rows the part shown takes.
+    rows: u32,
 }
 
 /// Emit a `a=p` placement command (no pixel data, uses terminal cache).
 ///
-/// `effective_cols` is always provided to anchor the display width.
-/// When `crop` is true, the source rectangle is limited via `y=` (pixel
-/// offset from top) and `h=` (pixel height to show).  This crops without
-/// rescaling — the terminal keeps the same scale factor derived from `c=`.
-fn kitty_place(
-    img: &crate::kitty_pager::document::KittyImage,
-    effective_cols: u16,
-    crop: bool,
-    crop_top_px: u32,
-    src_height_px: u32,
-    visible_rows: u32,
-) -> String {
-    let crop_params = if crop {
-        format!(",y={crop_top_px},h={src_height_px},r={visible_rows}")
-    } else {
-        String::new()
+/// `c=` is always given, to anchor the display width: without it the terminal
+/// may scale a cropped image (`r=`) to fill the full terminal width.  Cropping
+/// limits the source rectangle via `y=` and `h=`, which doesn't rescale — the
+/// terminal keeps the same scale factor derived from `c=`.
+fn place(img: &KittyImage, cell: CellSize, crop: Option<Crop>) -> String {
+    let crop_params = match crop {
+        Some(Crop { top_px, height_px, rows }) => format!(",y={top_px},h={height_px},r={rows}"),
+        None => String::new(),
     };
-    format!(
-        "\x1b_Ga=p,i={},c={}{},q=2;\x1b\\",
-        img.id, effective_cols, crop_params
-    )
-}
-
-/// Emit `a=t` commands to transmit pixel data without displaying.
-///
-/// The image is stored in the terminal's cache under `img.id` and can
-/// subsequently be placed (possibly with cropping) via `kitty_place`.
-/// Separating transmission from placement avoids visual artifacts during
-/// chunked data transfer (the terminal never shows a partially-received
-/// image) and ensures the cached image is always the full resolution.
-fn kitty_transmit(img: &crate::kitty_pager::document::KittyImage) -> String {
-    let b64 = STANDARD.encode(&img.rgba_data);
-
-    let mut out = String::new();
-    let chunks: Vec<&[u8]> = b64.as_bytes().chunks(4096).collect();
-    let total = chunks.len();
-
-    for (i, chunk) in chunks.iter().enumerate() {
-        let chunk_str = std::str::from_utf8(chunk).unwrap();
-        let more = if i + 1 < total { 1 } else { 0 };
-        if i == 0 {
-            out.push_str(&format!(
-                "\x1b_Ga=t,f=32,s={w},v={h},i={id},q=2,m={more};{chunk_str}\x1b\\",
-                w = img.pixel_width,
-                h = img.pixel_height,
-                id = img.id,
-            ));
-        } else {
-            out.push_str(&format!("\x1b_Gm={more};{chunk_str}\x1b\\"));
-        }
-    }
-    out
+    format!("\x1b_Ga=p,i={},c={}{crop_params},q=2;\x1b\\", img.id, img.cols(cell))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kitty_pager::document::{DocItem, KittyDocument, KittyImage};
+
+    fn cell(width: u32, height: u32) -> CellSize {
+        CellSize::new(width, height).unwrap()
+    }
+
+    /// The top of the document on a 24-row screen, with no search.
+    fn frame_of<'a>(doc: &'a KittyDocument, layout: &'a [LayoutEntry], cell: CellSize) -> Frame<'a> {
+        Frame { doc, layout, top_entry: 0, screen_rows: 24, cell, search_query: "", status_text: "" }
+    }
 
     fn make_doc(items: Vec<DocItem>) -> KittyDocument {
         KittyDocument { items }
@@ -365,7 +254,7 @@ mod tests {
     #[test]
     fn layout_text_splits_on_newlines() {
         let doc = make_doc(vec![DocItem::Text("line1\nline2\nline3".to_string())]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         assert_eq!(entries.len(), 3);
     }
 
@@ -380,20 +269,9 @@ mod tests {
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
         // 35 / 16 = 2.1875 → ceil = 3 → 3 layout entries
-        let entries = layout(&doc, 8, 16);
-        assert_eq!(entries.len(), 3);
-        for (i, e) in entries.iter().enumerate() {
-            match &e.kind {
-                EntryKind::ImageRow {
-                    row_in_image,
-                    total_rows,
-                } => {
-                    assert_eq!(*row_in_image, i as u32);
-                    assert_eq!(*total_rows, 3);
-                }
-                _ => panic!("expected ImageRow"),
-            }
-        }
+        let entries = layout(&doc, cell(8, 16));
+        let row = |row_in_image| LayoutEntry::ImageRow { item_idx: 0, row_in_image, total_rows: 3 };
+        assert_eq!(entries, [row(0), row(1), row(2)]);
     }
 
     #[test]
@@ -406,7 +284,7 @@ mod tests {
             display_cols: None,
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         assert_eq!(entries.len(), 1);
     }
 
@@ -427,7 +305,7 @@ mod tests {
             display_cols: Some(200),
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 9, 18);
+        let entries = layout(&doc, cell(9, 18));
         assert_eq!(entries.len(), 50);
     }
 
@@ -436,9 +314,9 @@ mod tests {
         // A full-width line must not be followed by an erase: the cursor is
         // still on its last column, so the erase would delete that character.
         let doc = make_doc(vec![DocItem::Text("abc\ndef".to_string())]);
-        let entries = layout(&doc, 10, 20);
+        let entries = layout(&doc, cell(10, 20));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 5, 10, 20, &mut transmitted, "", "");
+        let frame = Frame { screen_rows: 5, ..frame_of(&doc, &entries, cell(10, 20)) }.render(&mut transmitted);
         assert!(frame.contains("\x1b[2Kabc\r\n\x1b[2Kdef\r\n"));
         assert!(!frame.contains("abc\x1b[K"));
     }
@@ -446,18 +324,18 @@ mod tests {
     #[test]
     fn render_frame_contains_status_bar() {
         let doc = make_doc(vec![DocItem::Text("hello".to_string())]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         assert!(frame.contains("\x1b[7m "));
     }
 
     #[test]
     fn render_frame_no_screen_clear() {
         let doc = make_doc(vec![DocItem::Text("hello".to_string())]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         assert!(!frame.contains("\x1b[2J"));
         assert!(frame.contains("a=d,d=a"));
         assert!(frame.contains("\x1b[H"));
@@ -473,10 +351,10 @@ mod tests {
             display_cols: None,
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
 
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         // First frame: transmit (a=t) then place (a=p).
         assert!(frame.contains("a=t"));
         assert!(frame.contains("a=p,i=42"));
@@ -486,7 +364,7 @@ mod tests {
         let place_pos = frame.find("a=p").unwrap();
         assert!(transmit_pos < place_pos);
 
-        let frame2 = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame2 = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         // Second frame: placement only (no retransmission).
         assert!(frame2.contains("a=p,i=42"));
         assert!(!frame2.contains("a=t"));
@@ -505,12 +383,12 @@ mod tests {
             display_cols: Some(10),
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         assert_eq!(entries.len(), 3); // 3 rows
 
         let mut transmitted = HashSet::new();
         // Skip the first image row (top_entry=1 → row_in_image=1).
-        let frame = render_frame(&doc, &entries, 1, 24, 8, 16, &mut transmitted, "", "");
+        let frame = Frame { top_entry: 1, ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
         // Should transmit with y=16 (1 row * 16px), h=32 (2 visible rows × 16px),
         // and r=2 (2 visible display rows).
         assert!(frame.contains("y=16"));
@@ -537,11 +415,11 @@ mod tests {
             display_cols: Some(200),
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 9, 18);
+        let entries = layout(&doc, cell(9, 18));
         assert_eq!(entries.len(), 50);
 
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 1, 51, 9, 18, &mut transmitted, "", "");
+        let frame = Frame { top_entry: 1, screen_rows: 51, ..frame_of(&doc, &entries, cell(9, 18)) }.render(&mut transmitted);
         assert!(frame.contains("y=30"), "expected y=30 in frame");
         assert!(frame.contains("h=1470"), "expected h=1470 in frame");
         assert!(frame.contains("r=49"), "expected r=49 in frame");
@@ -558,11 +436,11 @@ mod tests {
             display_cols: None,
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
 
         let mut transmitted = HashSet::new();
         // Screen is 3 rows: 2 content + 1 status.  Image needs 3 rows → clipped to 2.
-        let frame = render_frame(&doc, &entries, 0, 3, 8, 16, &mut transmitted, "", "");
+        let frame = Frame { screen_rows: 3, ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
         assert!(frame.contains("h=32"));
         assert!(frame.contains("r=2"));
     }
@@ -585,12 +463,12 @@ mod tests {
             DocItem::Text("a\nb\nc\nd\ne".to_string()),
             DocItem::Image(img),
         ]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         // 5 text rows + 3 image rows = 8 entries.
         assert_eq!(entries.len(), 8);
 
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 10, 8, 16, &mut transmitted, "", "");
+        let frame = Frame { screen_rows: 10, ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
 
         // Image starts at content row 5 → terminal row 6 (1-based).
         // Rows 6, 7, 8 must each have a clear-line sequence (\x1b[K)
@@ -622,26 +500,26 @@ mod tests {
             display_cols: None,
         };
         let doc = make_doc(vec![DocItem::Image(img)]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         assert_eq!(entries.len(), 3); // 48 / 16 = 3 rows
 
         let mut transmitted = HashSet::new();
         // Screen has 2 content rows → image is bottom-cropped to 2 rows.
-        let frame = render_frame(&doc, &entries, 0, 3, 8, 16, &mut transmitted, "", "");
+        let frame = Frame { screen_rows: 3, ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
         assert!(frame.contains("c=10"), "expected c=10 for natural-size image crop");
         assert!(frame.contains("r=2"), "expected r=2 for bottom crop");
 
         // Full image visible (no crop) — c= should still be present.
-        let frame2 = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame2 = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         assert!(frame2.contains("c=10"), "expected c=10 even without crop");
     }
 
     #[test]
     fn render_frame_highlights_search_match() {
         let doc = make_doc(vec![DocItem::Text("foo bar\nbaz qux".to_string())]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "bar", "");
+        let frame = Frame { search_query: "bar", ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
         // The matching line ("foo bar") should be wrapped in reverse-video.
         assert!(frame.contains("\x1b[7mfoo bar\x1b[0m"), "expected highlighted match line");
         // The non-matching line should not be highlighted.
@@ -651,9 +529,9 @@ mod tests {
     #[test]
     fn render_frame_no_highlight_when_no_query() {
         let doc = make_doc(vec![DocItem::Text("hello world".to_string())]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "", "");
+        let frame = frame_of(&doc, &entries, cell(8, 16)).render(&mut transmitted);
         assert!(!frame.contains("\x1b[7mhello world"));
     }
 
@@ -662,9 +540,9 @@ mod tests {
         let doc = make_doc(vec![DocItem::Text(
             "some \x1b[96m code \x1b[0m here and \x1b[1mbold\x1b[0m text".to_string(),
         )]);
-        let entries = layout(&doc, 8, 16);
+        let entries = layout(&doc, cell(8, 16));
         let mut transmitted = HashSet::new();
-        let frame = render_frame(&doc, &entries, 0, 24, 8, 16, &mut transmitted, "text", "");
+        let frame = Frame { search_query: "text", ..frame_of(&doc, &entries, cell(8, 16)) }.render(&mut transmitted);
         // Reverse video is re-enabled after each reset, so the match at the
         // end of the line is still highlighted.
         assert!(frame.contains("\x1b[0m\x1b[7m text\x1b[0m"), "frame: {frame:?}");
@@ -688,16 +566,18 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_removes_csi_sequences() {
-        assert_eq!(strip_ansi("\x1b[1mhello\x1b[0m"), "hello");
-        assert_eq!(strip_ansi("\x1b[38;5;200mcolor\x1b[0m"), "color");
-        assert_eq!(strip_ansi("plain"), "plain");
+    fn status_bar_shows_the_position_and_the_status_text() {
+        let doc = make_doc(vec![DocItem::Text("a\nb\nc\nd".to_string())]);
+        let entries = layout(&doc, cell(8, 16));
+        let frame = Frame { top_entry: 1, ..frame_of(&doc, &entries, cell(8, 16)) };
+        assert_eq!(frame.status_bar(), "\x1b[24;1H\x1b[2K\x1b[7m 50%\x1b[0m");
+        let frame = Frame { status_text: "/x_", ..frame };
+        assert_eq!(frame.status_bar(), "\x1b[24;1H\x1b[2K\x1b[7m 50%  /x_\x1b[0m");
     }
 
     #[test]
-    fn strip_ansi_removes_apc_sequences() {
-        // APC used by Kitty graphics protocol
-        let s = "text\x1b_Ga=t;\x1b\\more";
-        assert_eq!(strip_ansi(s), "textmore");
+    fn an_empty_document_still_has_a_status_bar() {
+        let doc = make_doc(Vec::new());
+        assert!(frame_of(&doc, &[], cell(8, 16)).status_bar().contains(" 100%"));
     }
 }

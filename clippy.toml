@@ -1,0 +1,3 @@
+# Names that are not code, so docs and `--help` text need no backticks around
+# them. ".." keeps clippy's own list.
+doc-valid-idents = ["PlantUML", "HiDPI", "Java2D", "WezTerm", ".."]
