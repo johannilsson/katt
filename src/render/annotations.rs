@@ -6,21 +6,19 @@
 //! the annotation's comment and replies are printed after its paragraph.
 //! Read-only: accepting and rejecting stay with `folio accept` / `folio reject`.
 
-use crate::render::{render_document, Config};
+use crate::ansi::{styled, BOLD, DEFAULT_FG, DIM};
+use crate::render::{render_document, Config, DiagramCache, ImageOutput};
+use crate::terminal::{Background, ImageProtocol};
 use folio::sidecar::{Annotation, AnnotationKind, Sidecar};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 const STRIKE_RED: &str = "\x1b[9;31m";
-const STRIKE_RED_OFF: &str = "\x1b[29m\x1b[39m";
 const GREEN: &str = "\x1b[32m";
-const GREEN_OFF: &str = "\x1b[39m";
 const PURPLE_BG: &str = "\x1b[48;5;54m";
 const PURPLE_BG_OFF: &str = "\x1b[49m";
 const PURPLE: &str = "\x1b[38;5;141m";
-/// The terminal's own foreground, what coloured spans go back to by default.
-pub const DEFAULT_FG: &str = "\x1b[39m";
 
 /// A pending annotation and where it sits in the raw markdown.
 pub struct Mark {
@@ -64,7 +62,7 @@ impl Overlay {
             return None;
         }
         // Number in document order, unanchored last (as the app parks them).
-        marks.sort_by_key(|m| m.range.map(|r| r.0).unwrap_or(usize::MAX));
+        marks.sort_by_key(|m| m.range.map_or(usize::MAX, |(from, _)| from));
         for (i, m) in marks.iter_mut().enumerate() {
             m.number = i + 1;
         }
@@ -98,7 +96,7 @@ impl Overlay {
         // lined up, and then the whole node is styled instead.
         let align = align(text, source);
         let to_text = |raw: usize| match &align {
-            Some(map) => map.iter().find(|(_, src)| *src >= raw - start).map(|(t, _)| *t).unwrap_or(text.len()),
+            Some(map) => map.iter().find(|a| a.source >= raw - start).map_or(text.len(), |a| a.text),
             None => 0,
         };
         let mut cuts: Vec<(usize, Event)> = Vec::new();
@@ -124,7 +122,7 @@ impl Overlay {
                 cuts.push((a, Event::Open(m.number)));
                 // A mark across several nodes (say, into bold) gets its
                 // marker and replacement once, where it ends.
-                cuts.push((b, Event::Close(m.number, to <= end)));
+                cuts.push((b, Event::Close { number: m.number, marker: if to <= end { Marker::Here } else { Marker::Later } }));
             }
             self.drawn.borrow_mut().insert(m.number);
             self.pending_notes.borrow_mut().insert(m.number);
@@ -144,9 +142,9 @@ impl Overlay {
             let mark = &self.marks[event.number() - 1];
             match event {
                 Event::Open(_) => out.push_str(open_style(&mark.annotation.kind)),
-                Event::Close(_, last) => {
+                Event::Close { marker: place, .. } => {
                     out.push_str(&close_style(&mark.annotation.kind, fg));
-                    if !last {
+                    if place == Marker::Later {
                         continue;
                     }
                     if let (AnnotationKind::Replace, Some(r)) = (&mark.annotation.kind, &mark.annotation.replacement) {
@@ -193,32 +191,44 @@ impl Overlay {
         if rest.is_empty() {
             return String::new();
         }
-        let mut out = format!("\x1b[2m{}\x1b[0m\n", "─".repeat(width.min(40)));
+        let mut out = format!("{}\n", styled(DIM, "─".repeat(width.min(40))));
         for m in rest {
             let why = if m.range.is_none() { "not found in document" } else { "not shown inline" };
-            out.push_str(&format!("{PURPLE}[{}]\x1b[0m \x1b[2m{why}\x1b[0m\n", m.number));
+            out.push_str(&format!("{} {}\n", number_label(m.number), styled(DIM, why)));
             out.push_str(&note(m, true, 0, width));
         }
         out
     }
 }
 
+/// Where a mark's number and replacement go, for a mark that ends a text node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Marker {
+    /// The mark ends here too.
+    Here,
+    /// The mark goes on in a later node.
+    Later,
+}
+
+/// What is drawn at a place in the text, for the mark with this number.
 #[derive(Clone, Copy)]
 enum Event {
-    Open(usize),
-    Close(usize, bool),
+    Close { number: usize, marker: Marker },
     Point(usize),
+    Open(usize),
 }
 
 impl Event {
     fn number(self) -> usize {
         match self {
-            Event::Open(n) | Event::Close(n, _) | Event::Point(n) => n,
+            Event::Open(number) | Event::Close { number, .. } | Event::Point(number) => number,
         }
     }
+
+    /// Which of the events at one offset goes first.
     fn order(self) -> u8 {
         match self {
-            Event::Close(..) => 0,
+            Event::Close { .. } => 0,
             Event::Point(_) => 1,
             Event::Open(_) => 2,
         }
@@ -247,15 +257,22 @@ fn marker(number: usize, fg: &str) -> String {
     format!("{PURPLE}[{number}]{fg}")
 }
 
+/// `[n]` ahead of a note, outside the text.
+fn number_label(number: usize) -> String {
+    styled(PURPLE, format!("[{number}]"))
+}
+
 /// `[n] kind · source/author`, the change itself when it isn't drawn in the
 /// text (`show_change`), the comment, then its replies, in a purple bar.
 fn note(mark: &Mark, show_change: bool, indent: usize, width: usize) -> String {
     let a = &mark.annotation;
-    let prefix = format!("{}{PURPLE}┃\x1b[0m ", " ".repeat(indent));
+    let prefix = format!("{}{} ", " ".repeat(indent), styled(PURPLE, "┃"));
     let wrap_width = width.saturating_sub(indent + 2);
     let mut lines = vec![format!(
-        "{PURPLE}[{}]\x1b[0m \x1b[1m{}\x1b[0m \x1b[2m· {}/{} · {}\x1b[0m",
-        mark.number, a.kind, a.source, a.author, a.id
+        "{} {} {}",
+        number_label(mark.number),
+        styled(BOLD, &a.kind),
+        styled(DIM, format!("· {}/{} · {}", a.source, a.author, a.id))
     )];
     if show_change {
         lines.push(change(a));
@@ -264,7 +281,7 @@ fn note(mark: &Mark, show_change: bool, indent: usize, width: usize) -> String {
         lines.push(markdown(c, wrap_width));
     }
     for r in &a.replies {
-        lines.push(format!("\x1b[2m↳ {}/{}:\x1b[0m {}", r.source, r.author, markdown(&r.body, wrap_width)));
+        lines.push(format!("{} {}", styled(DIM, format!("↳ {}/{}:", r.source, r.author)), markdown(&r.body, wrap_width)));
     }
     let mut out = String::new();
     for line in lines.join("\n").lines() {
@@ -278,43 +295,44 @@ fn note(mark: &Mark, show_change: bool, indent: usize, width: usize) -> String {
 fn change(a: &Annotation) -> String {
     let target = a.target.as_deref().unwrap_or("");
     let replacement = a.replacement.as_deref().unwrap_or("");
+    let marked = format!("{}{target}{}", open_style(&a.kind), close_style(&a.kind, DEFAULT_FG));
     match a.kind {
-        AnnotationKind::Replace => format!("{STRIKE_RED}{target}{STRIKE_RED_OFF} → {GREEN}{replacement}{GREEN_OFF}"),
-        AnnotationKind::Delete => format!("{STRIKE_RED}{target}{STRIKE_RED_OFF}"),
-        AnnotationKind::Insert => format!("\x1b[2mafter “{}”\x1b[0m {GREEN}+ {replacement}{GREEN_OFF}", a.context_before),
-        AnnotationKind::Highlight | AnnotationKind::Comment => format!("{PURPLE_BG}{target}{PURPLE_BG_OFF}"),
+        AnnotationKind::Replace => format!("{marked} → {GREEN}{replacement}{DEFAULT_FG}"),
+        AnnotationKind::Insert => {
+            format!("{} {GREEN}+ {replacement}{DEFAULT_FG}", styled(DIM, format!("after “{}”", a.context_before)))
+        }
+        AnnotationKind::Delete | AnnotationKind::Highlight | AnnotationKind::Comment => marked,
     }
 }
 
 /// A comment or reply body, which is markdown, rendered to `width` columns.
-/// Falls back to the plain text if it can't be rendered.
 fn markdown(text: &str, width: usize) -> String {
     let config = Config {
         width: width.max(20) as u16,
         images: false,
-        mermaid: false,
-        mermaid_binary: None,
-        plantuml: false,
-        plantuml_binary: String::new(),
-        plantuml_server: None,
+        mermaid: None,
+        plantuml: None,
         theme: "base16-ocean.dark".into(),
-        background: crate::terminal::Background::Dark,
-        image_protocol: None,
-        kitty_store: None,
+        background: Background::Dark,
+        image_output: ImageOutput::Terminal(ImageProtocol::Blocks),
         annotations: false,
         overlay: None,
-        diagram_cache: Default::default(),
+        diagram_cache: DiagramCache::default(),
     };
-    match render_document(text, None, &config) {
-        Ok(out) => out.trim().to_string(),
-        Err(_) => text.trim().to_string(),
-    }
+    render_document(text, None, &config).trim().to_string()
 }
 
-/// `(text byte, source byte)` at each char of `text` and at its end, walking
+/// A place in a text node, as a byte offset in its text and in its source.
+#[derive(Debug, PartialEq, Eq)]
+struct Aligned {
+    text: usize,
+    source: usize,
+}
+
+/// The places at each char of `text` and at its end, walking
 /// `text` and the markdown it was parsed from in step: entities (`&amp;`) and
 /// backslash escapes are where the two differ.
-fn align(text: &str, source: &str) -> Option<Vec<(usize, usize)>> {
+fn align(text: &str, source: &str) -> Option<Vec<Aligned>> {
     let mut map = Vec::with_capacity(text.len() + 1);
     let mut src = 0;
     for (t, ch) in text.char_indices() {
@@ -328,10 +346,10 @@ fn align(text: &str, source: &str) -> Option<Vec<(usize, usize)>> {
         } else {
             return None;
         };
-        map.push((t, src));
+        map.push(Aligned { text: t, source: src });
         src += width;
     }
-    map.push((text.len(), src));
+    map.push(Aligned { text: text.len(), source: src });
     Some(map)
 }
 
@@ -356,6 +374,9 @@ mod tests {
     use folio::sidecar::AnnotationSource;
     use std::rc::Rc;
 
+    const STRIKE_RED_OFF: &str = "\x1b[29m\x1b[39m";
+    const GREEN_OFF: &str = DEFAULT_FG;
+
     fn ann(kind: AnnotationKind, context_before: &str, target: Option<&str>, replacement: Option<&str>) -> Annotation {
         Annotation {
             id: format!("ann_{context_before}"),
@@ -376,22 +397,11 @@ mod tests {
 
     fn render(md: &str, annotations: Vec<Annotation>) -> String {
         let config = Config {
-            width: 200,
-            images: false,
-            mermaid: false,
-            mermaid_binary: None,
-            plantuml: false,
-            plantuml_binary: String::new(),
-            plantuml_server: None,
-            theme: String::new(),
-            background: crate::terminal::Background::Dark,
-            image_protocol: None,
-            kitty_store: None,
             annotations: true,
             overlay: Overlay::new(md, annotations).map(Rc::new),
-            diagram_cache: Default::default(),
+            ..Config::text_only(200)
         };
-        render_document(md, None, &config).unwrap()
+        render_document(md, None, &config)
     }
 
     #[test]
@@ -416,6 +426,7 @@ mod tests {
     #[test]
     fn align_steps_over_entities_and_escapes() {
         let map = align("a & b*", "a &amp; b\\*").unwrap();
+        let map: Vec<(usize, usize)> = map.iter().map(|a| (a.text, a.source)).collect();
         assert_eq!(map, vec![(0, 0), (1, 1), (2, 2), (3, 7), (4, 8), (5, 9), (6, 11)]);
     }
 
@@ -479,8 +490,15 @@ mod tests {
         let note = out.find("[1]\x1b[0m \x1b[1mreplace").expect("note");
         assert!(out.find('└').unwrap() < note && note < out.find("After.").unwrap(), "{out:?}");
         // The borders still line up around the wider cell.
-        let rows: Vec<usize> = out.lines().filter(|l| l.contains('│') || l.contains('┌')).map(crate::render::markdown::visible_len).collect();
+        let rows: Vec<usize> = out.lines().filter(|l| l.contains('│') || l.contains('┌')).map(crate::ansi::visible_len).collect();
         assert!(rows.windows(2).all(|w| w[0] == w[1]), "{rows:?} in {out:?}");
+    }
+
+    #[test]
+    fn a_table_keeps_its_line_breaks_and_footnotes_beside_an_annotation() {
+        let md = "| Step |\n|---|\n| one<br>two[^n] |\n\n[^n]: note\n";
+        let out = render(md, vec![ann(AnnotationKind::Highlight, "", Some("one"), None)]);
+        assert!(out.contains(&format!("{PURPLE_BG}one{PURPLE_BG_OFF}{} two[n]", marker(1, DEFAULT_FG))), "{out:?}");
     }
 
     #[test]

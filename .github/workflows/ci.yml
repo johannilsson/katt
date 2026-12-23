@@ -27,7 +27,7 @@ jobs:
         run: cargo check --all-features
 
       - name: Clippy
-        run: cargo clippy --all-features -- -D warnings
+        run: cargo clippy --all-features --all-targets -- -D warnings
 
       - name: Test
         run: cargo test --all-features
