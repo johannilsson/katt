@@ -3,7 +3,7 @@ use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
 use std::path::Path;
 use unicode_width::UnicodeWidthStr;
 use crate::ansi::{char_width, styled, visible_len, BOLD, DIM, ITALIC, RESET};
-use crate::render::{Config, MermaidRenderer, PlantUml};
+use crate::render::{Config, MermaidRenderer, PlantUml, SENTINEL_START};
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
@@ -731,18 +731,21 @@ fn width_prefix_end(s: &str, width: usize) -> usize {
 
 /// Split a plain word wider than `width` into pieces that each fit. Words
 /// carrying escape sequences (styles, links, code spans) are kept whole, as
-/// breaking one could cut a sequence in half.
+/// breaking one could cut a sequence in half. So is an image sentinel, which
+/// ends its word: only the text before it is broken.
 fn hard_break(word: &str, width: usize) -> Vec<&str> {
-    if word.contains('\x1b') || visible_len(word) <= width {
+    let text = &word[..word.find(SENTINEL_START).unwrap_or(word.len())];
+    if word.contains('\x1b') || visible_len(text) <= width {
         return vec![word];
     }
     let mut pieces = Vec::new();
-    let mut rest = word;
-    while !rest.is_empty() {
-        let (piece, after) = rest.split_at(width_prefix_end(rest, width));
-        pieces.push(piece);
-        rest = after;
+    let mut start = 0;
+    while visible_len(&text[start..]) > width {
+        let end = start + width_prefix_end(&text[start..], width);
+        pieces.push(&word[start..end]);
+        start = end;
     }
+    pieces.push(&word[start..]);
     pieces
 }
 
@@ -1100,6 +1103,7 @@ fn word_len(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::image_sentinel;
     use crate::ansi::strip;
 
     fn code_block_borders(result: &str) -> (usize, usize) {
@@ -1551,6 +1555,27 @@ mod tests {
         // Breaking inside escape sequences would corrupt them; keep such words intact.
         let word = format!("\x1b[1m{}\x1b[22m", "y".repeat(30));
         assert_eq!(word_wrap(&word, 20, 0), word);
+    }
+
+    #[test]
+    fn word_wrap_never_breaks_an_image_sentinel() {
+        let sentinel = image_sentinel(12);
+        for n in 1..60 {
+            let text = "日".repeat(n);
+            let wrapped = word_wrap(&format!("{text}{sentinel}after"), 40, 0);
+            let (before, after) = wrapped.split_once(&sentinel).expect("the sentinel is whole");
+            assert_eq!(after, "after");
+            assert_eq!(before.replace('\n', ""), text);
+            assert!(before.lines().all(|l| visible_len(l) <= 40), "{wrapped:?}");
+        }
+    }
+
+    #[test]
+    fn long_link_target_with_spaces_is_not_broken() {
+        let url = format!("http://h/a {} b", "q".repeat(60));
+        let out = render_document(&format!("[x](<{url}>)\n"), None, &Config::text_only(40));
+        let target = url.replace(' ', "%20");
+        assert!(out.contains(&format!("\x1b]8;;{target}\x1b\\x\x1b]8;;\x1b\\")), "{out:?}");
     }
 
     #[test]

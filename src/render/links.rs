@@ -2,7 +2,23 @@ use crate::ansi;
 
 /// `label` as an OSC 8 hyperlink to `url`.
 fn hyperlink(url: &str, label: &str) -> String {
-    format!("\x1b]8;;{url}\x1b\\{label}\x1b]8;;\x1b\\")
+    format!("\x1b]8;;{}\x1b\\{label}\x1b]8;;\x1b\\", encode_whitespace(url))
+}
+
+/// Percent-encode whitespace, which a URL may not contain. Word wrapping would
+/// also break the line there, inside the escape sequence.
+fn encode_whitespace(url: &str) -> String {
+    let mut encoded = String::with_capacity(url.len());
+    for c in url.chars() {
+        if c.is_whitespace() {
+            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                encoded.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            encoded.push(c);
+        }
+    }
+    encoded
 }
 
 /// Wrap text in an OSC 8 hyperlink escape sequence.
@@ -48,6 +64,13 @@ mod tests {
     #[test]
     fn empty_url_renders_label_only() {
         assert_eq!(osc8_link_for("", "text", "text"), "text");
+    }
+
+    #[test]
+    fn whitespace_is_encoded_in_the_target_but_not_in_the_text() {
+        let s = osc8_link_for("http://a/b c\u{3000}d", "x", "x");
+        assert!(s.starts_with("\x1b]8;;http://a/b%20c%E3%80%80d\x1b\\x"), "{s:?}");
+        assert!(s.contains("(→ http://a/b c\u{3000}d)"), "{s:?}");
     }
 
     #[test]
