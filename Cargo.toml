@@ -65,6 +65,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 # Optional: network image fetching
 ureq = { version = "3", optional = true }
+unicode-segmentation = "1.13.2"
 unicode-width = "0.2.3"
 
 [target.'cfg(unix)'.dependencies]

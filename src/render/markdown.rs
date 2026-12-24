@@ -1,6 +1,7 @@
 use comrak::{Arena, Options, parse_document};
 use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
 use std::path::Path;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use crate::ansi::{char_width, styled, visible_len, BOLD, DIM, ITALIC, RESET};
 use crate::render::{Config, MermaidRenderer, PlantUml, SENTINEL_START};
@@ -715,37 +716,44 @@ fn fit_column_widths(rows: &[Vec<String>], mut widths: Vec<usize>, total: usize)
 
 /// Byte length of the longest prefix of `s` that fits in `width` display
 /// columns, but always at least one character so breaking makes progress.
+/// Characters made of several code points, such as many emoji, stay whole.
 fn width_prefix_end(s: &str, width: usize) -> usize {
     let mut taken = 0usize;
     let mut end = 0usize;
-    for (i, ch) in s.char_indices() {
-        let cw = char_width(ch);
-        if taken + cw > width && end > 0 {
+    for (i, grapheme) in s.grapheme_indices(true) {
+        let grapheme_width: usize = grapheme.chars().map(char_width).sum();
+        if taken + grapheme_width > width && end > 0 {
             break;
         }
-        taken += cw;
-        end = i + ch.len_utf8();
+        taken += grapheme_width;
+        end = i + grapheme.len();
     }
     end
 }
 
-/// Split a plain word wider than `width` into pieces that each fit. Words
-/// carrying escape sequences (styles, links, code spans) are kept whole, as
-/// breaking one could cut a sequence in half. So is an image sentinel, which
-/// ends its word: only the text before it is broken.
+/// Split a plain word wider than `width` into pieces that each fit. These are
+/// kept whole:
+/// - words carrying escape sequences (styles, links, code spans), as breaking
+///   one could cut a sequence in half;
+/// - URLs, which the terminal can only open, and the user copy, in one piece;
+/// - an image sentinel, which ends its word: only the text before it is broken.
 fn hard_break(word: &str, width: usize) -> Vec<&str> {
     let text = &word[..word.find(SENTINEL_START).unwrap_or(word.len())];
-    if word.contains('\x1b') || visible_len(text) <= width {
+    let mut remaining = visible_len(text);
+    if remaining <= width || word.contains('\x1b') || text.contains("://") {
         return vec![word];
     }
     let mut pieces = Vec::new();
-    let mut start = 0;
-    while visible_len(&text[start..]) > width {
-        let end = start + width_prefix_end(&text[start..], width);
-        pieces.push(&word[start..end]);
-        start = end;
+    let mut rest = word;
+    while remaining > width {
+        let (piece, after) = rest.split_at(width_prefix_end(rest, width));
+        remaining -= visible_len(piece);
+        pieces.push(piece);
+        rest = after;
     }
-    pieces.push(&word[start..]);
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
     pieces
 }
 
@@ -1567,6 +1575,28 @@ mod tests {
             assert_eq!(after, "after");
             assert_eq!(before.replace('\n', ""), text);
             assert!(before.lines().all(|l| visible_len(l) <= 40), "{wrapped:?}");
+        }
+    }
+
+    #[test]
+    fn hard_break_keeps_urls_whole() {
+        let url = format!("https://example.com/{}", "p/".repeat(40));
+        assert_eq!(hard_break(&url, 40), vec![url.as_str()]);
+        let out = render_document(&format!("---\nsource: {url}\n---\n"), None, &Config::text_only(40));
+        assert!(strip(&out).contains(&url), "{out:?}");
+    }
+
+    #[test]
+    fn hard_break_keeps_emoji_of_several_code_points_whole() {
+        // A joined family, a flag and a skin tone, at every offset to the line's end.
+        for emoji in ["👨\u{200d}👩\u{200d}👧", "🇸🇪", "👍🏽"] {
+            for n in 0..20 {
+                let word = format!("{}{}", "x".repeat(n), emoji.repeat(12));
+                let pieces = hard_break(&word, 20);
+                assert!(pieces.len() > 1, "{pieces:?}");
+                assert_eq!(pieces.concat(), word);
+                assert_eq!(pieces.iter().map(|p| p.matches(emoji).count()).sum::<usize>(), 12, "{pieces:?}");
+            }
         }
     }
 
