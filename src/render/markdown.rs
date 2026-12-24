@@ -1,9 +1,10 @@
 use comrak::{Arena, Options, parse_document};
 use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
 use std::path::Path;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use crate::ansi::{char_width, styled, visible_len, BOLD, DIM, ITALIC, RESET};
-use crate::render::{Config, MermaidRenderer, PlantUml};
+use crate::render::{Config, MermaidRenderer, PlantUml, SENTINEL_START};
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
@@ -713,6 +714,49 @@ fn fit_column_widths(rows: &[Vec<String>], mut widths: Vec<usize>, total: usize)
     Some(widths)
 }
 
+/// Byte length of the longest prefix of `s` that fits in `width` display
+/// columns, but always at least one character so breaking makes progress.
+/// Characters made of several code points, such as many emoji, stay whole.
+fn width_prefix_end(s: &str, width: usize) -> usize {
+    let mut taken = 0usize;
+    let mut end = 0usize;
+    for (i, grapheme) in s.grapheme_indices(true) {
+        let grapheme_width: usize = grapheme.chars().map(char_width).sum();
+        if taken + grapheme_width > width && end > 0 {
+            break;
+        }
+        taken += grapheme_width;
+        end = i + grapheme.len();
+    }
+    end
+}
+
+/// Split a plain word wider than `width` into pieces that each fit. These are
+/// kept whole:
+/// - words carrying escape sequences (styles, links, code spans), as breaking
+///   one could cut a sequence in half;
+/// - URLs, which the terminal can only open, and the user copy, in one piece;
+/// - an image sentinel, which ends its word: only the text before it is broken.
+fn hard_break(word: &str, width: usize) -> Vec<&str> {
+    let text = &word[..word.find(SENTINEL_START).unwrap_or(word.len())];
+    let mut remaining = visible_len(text);
+    if remaining <= width || word.contains('\x1b') || text.contains("://") {
+        return vec![word];
+    }
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while remaining > width {
+        let (piece, after) = rest.split_at(width_prefix_end(rest, width));
+        remaining -= visible_len(piece);
+        pieces.push(piece);
+        rest = after;
+    }
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    pieces
+}
+
 /// Word-wrap a table cell to `width` display columns, hard-breaking words that
 /// are wider than the column. Always returns at least one line.
 fn wrap_cell(text: &str, width: usize) -> Vec<String> {
@@ -730,16 +774,7 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
                 lines.push(std::mem::take(&mut current));
                 current_w = 0;
             }
-            let mut taken = 0usize;
-            let mut end = 0usize;
-            for (i, ch) in word.char_indices() {
-                let cw = char_width(ch);
-                if taken + cw > width && end > 0 {
-                    break;
-                }
-                taken += cw;
-                end = i + ch.len_utf8();
-            }
+            let end = width_prefix_end(word, width);
             lines.push(word[..end].to_string());
             word = &word[end..];
             w = display_width(word);
@@ -1041,7 +1076,10 @@ fn word_wrap(text: &str, width: usize, indent: usize) -> String {
             result.push_str(&padding(indent));
             line_len = 0;
         }
-        for word in split_words(segment) {
+        // A word wider than the line (e.g. CJK text without spaces) would
+        // overflow the terminal; break it into pieces that fit.
+        let words = split_words(segment).into_iter().flat_map(|w| hard_break(w, available));
+        for word in words {
             // Approximate visible length (ignores ANSI codes)
             let word_len = visible_len(word);
             if line_len == 0 {
@@ -1102,6 +1140,7 @@ fn word_len(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::image_sentinel;
     use crate::ansi::strip;
 
     fn code_block_borders(result: &str) -> (usize, usize) {
@@ -1533,6 +1572,78 @@ mod tests {
         let wrapped = word_wrap(text, 40, 0);
         assert!(wrapped.lines().all(|l| visible_len(l) <= 40), "{wrapped:?}");
         assert_eq!(wrapped.lines().count(), 2);
+    }
+
+    #[test]
+    fn word_wrap_hard_breaks_words_wider_than_the_line() {
+        // CJK text is often written without spaces: one "word" wider than the line.
+        let text = "日本語".repeat(10);
+        let wrapped = word_wrap(&text, 20, 0);
+        assert!(wrapped.lines().all(|l| visible_len(l) <= 20), "{wrapped:?}");
+        assert_eq!(wrapped.replace('\n', ""), text);
+
+        // 28 columns available after the indent: 45 x's break into 28 + 17.
+        let wrapped = word_wrap(&format!("ab {} cd", "x".repeat(45)), 30, 2);
+        assert_eq!(wrapped, format!("ab\n  {}\n  {} cd", "x".repeat(28), "x".repeat(17)));
+    }
+
+    #[test]
+    fn word_wrap_leaves_styled_long_words_whole() {
+        // Breaking inside escape sequences would corrupt them; keep such words intact.
+        let word = format!("\x1b[1m{}\x1b[22m", "y".repeat(30));
+        assert_eq!(word_wrap(&word, 20, 0), word);
+    }
+
+    #[test]
+    fn word_wrap_never_breaks_an_image_sentinel() {
+        let sentinel = image_sentinel(12);
+        for n in 1..60 {
+            let text = "日".repeat(n);
+            let wrapped = word_wrap(&format!("{text}{sentinel}after"), 40, 0);
+            let (before, after) = wrapped.split_once(&sentinel).expect("the sentinel is whole");
+            assert_eq!(after, "after");
+            assert_eq!(before.replace('\n', ""), text);
+            assert!(before.lines().all(|l| visible_len(l) <= 40), "{wrapped:?}");
+        }
+    }
+
+    #[test]
+    fn hard_break_keeps_urls_whole() {
+        let url = format!("https://example.com/{}", "p/".repeat(40));
+        assert_eq!(hard_break(&url, 40), vec![url.as_str()]);
+        let out = render_document(&format!("---\nsource: {url}\n---\n"), None, &Config::text_only(40));
+        assert!(strip(&out).contains(&url), "{out:?}");
+    }
+
+    #[test]
+    fn hard_break_keeps_emoji_of_several_code_points_whole() {
+        // A joined family, a flag and a skin tone, at every offset to the line's end.
+        for emoji in ["👨\u{200d}👩\u{200d}👧", "🇸🇪", "👍🏽"] {
+            for n in 0..20 {
+                let word = format!("{}{}", "x".repeat(n), emoji.repeat(12));
+                let pieces = hard_break(&word, 20);
+                assert!(pieces.len() > 1, "{pieces:?}");
+                assert_eq!(pieces.concat(), word);
+                assert_eq!(pieces.iter().map(|p| p.matches(emoji).count()).sum::<usize>(), 12, "{pieces:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_link_target_with_spaces_is_not_broken() {
+        let url = format!("http://h/a {} b", "q".repeat(60));
+        let out = render_document(&format!("[x](<{url}>)\n"), None, &Config::text_only(40));
+        let target = url.replace(' ', "%20");
+        assert!(out.contains(&format!("\x1b]8;;{target}\x1b\\x\x1b]8;;\x1b\\")), "{out:?}");
+    }
+
+    #[test]
+    fn long_unspaced_paragraph_fits_within_width() {
+        let md = format!("{}\n\n- {}\n", "日本語".repeat(10), "z".repeat(50));
+        let out = render_document(&md, None, &Config::text_only(24));
+        for line in out.lines() {
+            assert!(visible_len(line) <= 24, "line too wide: {line:?}");
+        }
     }
 
     #[test]

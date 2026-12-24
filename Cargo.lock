@@ -902,6 +902,7 @@ dependencies = [
  "syntect",
  "tempfile",
  "terminal_size",
+ "unicode-segmentation",
  "unicode-width",
  "ureq",
 ]
