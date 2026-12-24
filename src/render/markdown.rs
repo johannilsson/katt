@@ -766,8 +766,12 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Narrowest a stacked table's values are wrapped to, even if the labels leave less room.
+/// Least room for a stacked table's values beside their labels. With less, values
+/// that don't fit go below the label instead.
 const MIN_STACKED_VALUE_WIDTH: usize = 10;
+
+/// Indent of a stacked table's values when they are below the label.
+const STACKED_VALUE_INDENT: usize = 2;
 
 fn render_stacked_table(rows: &[Vec<String>], output: &mut String, width: usize, alignments: &[TableAlignment]) {
     let headers = &rows[0];
@@ -782,17 +786,20 @@ fn render_stacked_table(rows: &[Vec<String>], output: &mut String, width: usize,
         return;
     }
 
+    let max_value = rows[1..].iter().flatten().map(|v| display_width(v)).max().unwrap_or(0);
+
     // Values wrap within the columns left beside the "label : " prefix, so long
     // values don't run past the width (the terminal would wrap them to column 0).
-    // When the labels leave almost no room, wrap at a minimum width instead of
-    // breaking values into one-character lines.
-    let value_start = label_width + " : ".len();
-    let room = width.saturating_sub(value_start).max(MIN_STACKED_VALUE_WIDTH);
-    let continuation = padding(value_start);
+    // Labels that leave too little room for that get their values below them.
+    let beside_start = label_width + " : ".len();
+    let beside_room = width.saturating_sub(beside_start);
+    let below = beside_room < max_value.clamp(1, MIN_STACKED_VALUE_WIDTH);
+    let value_start = if below { STACKED_VALUE_INDENT } else { beside_start };
+    let room = width.saturating_sub(value_start).max(1);
+    let indent = padding(value_start);
 
     // Right/centre-aligned values are padded within the widest value that still
-    // fits beside the label; left-aligned values stay unpadded (no trailing spaces).
-    let max_value = rows[1..].iter().flatten().map(|v| display_width(v)).max().unwrap_or(0);
+    // fits; left-aligned values stay unpadded (no trailing spaces).
     let value_width = max_value.min(room);
 
     for (i, row) in rows[1..].iter().enumerate() {
@@ -805,19 +812,22 @@ fn render_stacked_table(rows: &[Vec<String>], output: &mut String, width: usize,
 
         for (j, header) in headers.iter().enumerate() {
             let value = row.get(j).map_or("", String::as_str);
-            for (k, line) in wrap_cell(value, room).into_iter().enumerate() {
-                let line = match alignments[j] {
+            let lines: Vec<String> = wrap_cell(value, room)
+                .into_iter()
+                .map(|line| match alignments[j] {
                     align @ (TableAlignment::Right | TableAlignment::Center) => pad_aligned(&line, value_width, align),
                     TableAlignment::Left | TableAlignment::None => line,
-                };
-                if k == 0 {
-                    output.push_str(&format!("{} : {line}
-", styled(BOLD, pad_to(header, label_width))));
-                } else {
-                    output.push_str(&format!("{continuation}{line}
-"));
-                }
-            }
+                })
+                .collect();
+
+            let label = if below {
+                let label: Vec<String> =
+                    wrap_cell(header, width.saturating_sub(" :".len())).iter().map(|l| styled(BOLD, l)).collect();
+                format!("{} :\n{indent}", label.join("\n"))
+            } else {
+                format!("{} : ", styled(BOLD, pad_to(header, label_width)))
+            };
+            output.push_str(&format!("{label}{}\n", lines.join(&format!("\n{indent}"))));
         }
         output.push('\n');
     }
@@ -1660,6 +1670,36 @@ mod tests {
         assert!(lines.contains(&"            five six"), "{plain}");
         // An empty value still shows its label.
         assert!(lines.iter().any(|l| l.starts_with("Value :") && l.trim_end() == "Value :"), "{plain}");
+    }
+
+    #[test]
+    fn stacked_table_puts_values_below_labels_that_leave_no_room() {
+        // One label nearly as wide as the terminal, one wider than it.
+        for label in ["H".repeat(25), "H".repeat(40)] {
+            let rows = vec![
+                vec![label.clone(), "N".to_string()],
+                vec!["word ".repeat(12).trim_end().to_string(), "right".to_string()],
+            ];
+            let mut out = String::new();
+            render_stacked_table(&rows, &mut out, 30, &[TableAlignment::Left, TableAlignment::Right]);
+            let plain = strip(&out);
+            for line in plain.lines() {
+                assert!(display_width(line) <= 30, "line too wide: {line:?}\n{plain}");
+            }
+            assert_eq!(plain.matches('H').count(), label.len(), "{plain}");
+            assert_eq!(plain.matches("word").count(), 12, "{plain}");
+            assert!(plain.contains("H :\n  word word word word word\n  word"), "{plain}");
+            assert!(plain.contains(&format!("\nN :\n{}right\n", " ".repeat(25))), "{plain}");
+        }
+    }
+
+    #[test]
+    fn stacked_table_keeps_short_values_beside_wide_labels() {
+        let rows = vec![vec!["H".repeat(25)], vec!["ab".to_string()]];
+        let mut out = String::new();
+        render_stacked_table(&rows, &mut out, 30, &[TableAlignment::None]);
+        let plain = strip(&out);
+        assert!(plain.contains(&format!("{} : ab\n", "H".repeat(25))), "{plain}");
     }
 
     #[test]
