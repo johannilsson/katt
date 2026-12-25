@@ -35,7 +35,7 @@ pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config)
     render_node(root, &mut output, base_dir, config, 0, Spacing::Loose);
     #[cfg(feature = "annotations")]
     if let Some(overlay) = &config.overlay {
-        output.push_str(&overlay.leftovers(usize::from(config.width)));
+        output.push_str(&overlay.leftovers(config));
     }
     output
 }
@@ -218,7 +218,7 @@ fn render_node<'a>(
             output.push_str(&format!("{}{wrapped}\n", padding(indent)));
             #[cfg(feature = "annotations")]
             if let Some(overlay) = &config.overlay {
-                output.push_str(&overlay.take_notes(indent, usize::from(config.width)));
+                output.push_str(&overlay.take_notes(indent, config));
             }
             if spacing == Spacing::Loose {
                 output.push('\n');
@@ -375,7 +375,7 @@ fn push_block_notes(sourcepos: Sourcepos, output: &mut String, indent: usize, co
     let Some(overlay) = &config.overlay else { return };
     let Some((start, end)) = overlay.byte_range(sourcepos) else { return };
     overlay.claim_block(start, end);
-    let notes = overlay.take_notes(indent, usize::from(config.width));
+    let notes = overlay.take_notes(indent, config);
     if notes.is_empty() {
         return;
     }
