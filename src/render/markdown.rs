@@ -335,7 +335,11 @@ fn render_node<'a>(
                 if line.is_empty() {
                     output.push('\n');
                 } else {
-                    output.push_str(&format!("{}\n", styled(DIM, word_wrap(line, width, 2))));
+                    // Style each wrapped line on its own, so the style survives
+                    // line-based consumers such as the pager.
+                    for wrapped in word_wrap(line, width, 2).lines() {
+                        output.push_str(&format!("{}\n", styled(DIM, wrapped)));
+                    }
                 }
             }
             output.push_str(&format!("{sep}\n\n"));
@@ -1529,6 +1533,19 @@ mod tests {
         let result = render_document(md, None, &Config::text_only(80));
         assert!(result.contains("title: Short"));
         assert!(result.contains("date: 2024-01-01"));
+    }
+
+    #[test]
+    fn wrapped_front_matter_lines_are_each_styled() {
+        // The pager shows lines on their own, so a style opened on one line and
+        // closed on the next would leave the continuation lines unstyled.
+        let md = "---\ntitle: a front matter value long enough to wrap\n---\n\nBody.";
+        let result = render_document(md, None, &Config::text_only(20));
+        let body: Vec<&str> = result.lines().filter(|l| !l.contains('─') && strip(l).starts_with(['t', ' '])).collect();
+        assert!(body.len() > 1, "{result:?}");
+        for line in body {
+            assert!(line.starts_with("\x1b[2m") && line.ends_with("\x1b[0m"), "{line:?} in {result:?}");
+        }
     }
 
     #[test]
