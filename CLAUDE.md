@@ -61,7 +61,7 @@ files/stdin → input::collect() → [Source] → render::render_all() → ANSI 
 
 **`src/pager.rs`** — Wraps `minus::page_all()`. The embedded pager (rather than spawning `less`) is critical: it preserves terminal graphics escape sequences (Kitty/iTerm2 protocols) that external pagers would strip.
 
-**`src/main.rs`** — CLI parsing via `clap` (derive API). Pager activation logic: `--pager` flag, `--no-pager` flag, or auto (TTY + content exceeds terminal height).
+**`src/main.rs`** — CLI parsing via `clap` (derive API). The pager runs only with `--pager`; otherwise the rendered output goes to stdout.
 
 ## Development guidelines
 

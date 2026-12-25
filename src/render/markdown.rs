@@ -3,7 +3,7 @@ use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use crate::ansi::{char_width, styled, visible_len, BOLD, DIM, ITALIC, RESET};
+use crate::ansi::{char_width, style_lines_separately, styled, visible_len, BOLD, DIM, ITALIC, RESET};
 use crate::render::{Config, MermaidRenderer, PlantUml, SENTINEL_START};
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
@@ -332,10 +332,15 @@ fn render_node<'a>(
             let sep = styled(DIM, "─".repeat(width.min(40)));
             output.push_str(&format!("{sep}\n"));
             for line in front_matter_body(&content) {
-                if line.is_empty() {
+                // A blank line, even one of spaces, wraps to no lines at all.
+                if line.trim().is_empty() {
                     output.push('\n');
                 } else {
-                    output.push_str(&format!("{}\n", styled(DIM, word_wrap(line, width, 2))));
+                    // Keep the YAML indentation; continuation lines hang under the value.
+                    let text = line.trim_start();
+                    let indent = line.len() - text.len();
+                    let dimmed = format!("{}{}", padding(indent), styled(DIM, word_wrap(text, width, indent + 2)));
+                    output.push_str(&format!("{}\n", style_lines_separately(&dimmed)));
                 }
             }
             output.push_str(&format!("{sep}\n\n"));
@@ -1098,7 +1103,7 @@ fn word_wrap(text: &str, width: usize, indent: usize) -> String {
         }
     }
 
-    result
+    style_lines_separately(&result)
 }
 
 /// Switches off only italics.
@@ -1529,6 +1534,53 @@ mod tests {
         let result = render_document(md, None, &Config::text_only(80));
         assert!(result.contains("title: Short"));
         assert!(result.contains("date: 2024-01-01"));
+    }
+
+    #[test]
+    fn wrapped_front_matter_lines_are_each_styled() {
+        // The pager shows lines on their own, so a style opened on one line and
+        // closed on the next would leave the continuation lines unstyled.
+        let md = "---\ntitle: a front matter value long enough to wrap\n---\n\nBody.";
+        let result = render_document(md, None, &Config::text_only(20));
+        let rule = format!("\x1b[2m{}\x1b[0m\n", "─".repeat(20));
+        let expected = format!(
+            "{rule}\x1b[2mtitle: a front\x1b[0m\n  \x1b[2mmatter value long\x1b[0m\n  \x1b[2menough to wrap\x1b[0m\n{rule}\n"
+        );
+        assert!(result.starts_with(&expected), "{result:?}");
+    }
+
+    #[test]
+    fn styles_and_links_in_wrapped_paragraphs_are_kept_on_each_line() {
+        // The pager shows lines on their own: every line must open what it
+        // shows and close it again.
+        let md = "**this bold phrase is quite long and wraps over lines** end\n\n\
+                  see [a link with a long label text](http://example.com/a/b) ok\n";
+        let out = render_document(md, None, &Config::text_only(30));
+        let link = "\x1b]8;;http://example.com/a/b\x1b\\";
+        assert_contains_all(&out, &[
+            "\x1b[1mthis bold phrase is quite long\x1b[0m\n\x1b[1mand wraps over lines\x1b[22m end\n",
+            &format!("see {link}a link with a long label\x1b]8;;\x1b\\\n{link}text\x1b]8;;\x1b\\"),
+        ]);
+    }
+
+    #[test]
+    fn styles_in_wrapped_list_items_start_again_after_the_indent() {
+        let out = render_document("- item with ~~struck text that keeps going~~ end\n", None, &Config::text_only(30));
+        assert!(out.contains("\x1b[9mstruck text that\x1b[0m\n  \x1b[9mkeeps going\x1b[29m end"), "{out:?}");
+    }
+
+    #[test]
+    fn front_matter_keeps_yaml_indentation() {
+        let md = "---\nauthor:\n  name: x\ntags:\n  - a\n---\n\nBody.";
+        let plain = strip(&render_document(md, None, &Config::text_only(80)));
+        assert!(plain.contains("author:\n  name: x\ntags:\n  - a\n"), "{plain}");
+    }
+
+    #[test]
+    fn front_matter_keeps_whitespace_only_lines_as_blank_lines() {
+        let md = "---\ntitle: x\n  \nkey: v\n---\n\nBody.";
+        let result = render_document(md, None, &Config::text_only(80));
+        assert!(result.contains("\x1b[2mtitle: x\x1b[0m\n\n\x1b[2mkey: v\x1b[0m\n"), "{result:?}");
     }
 
     #[test]
