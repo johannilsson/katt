@@ -332,7 +332,8 @@ fn render_node<'a>(
             let sep = styled(DIM, "─".repeat(width.min(40)));
             output.push_str(&format!("{sep}\n"));
             for line in front_matter_body(&content) {
-                if line.is_empty() {
+                // A blank line, even one of spaces, wraps to no lines at all.
+                if line.trim().is_empty() {
                     output.push('\n');
                 } else {
                     // Style each wrapped line on its own, so the style survives
@@ -1541,11 +1542,18 @@ mod tests {
         // closed on the next would leave the continuation lines unstyled.
         let md = "---\ntitle: a front matter value long enough to wrap\n---\n\nBody.";
         let result = render_document(md, None, &Config::text_only(20));
-        let body: Vec<&str> = result.lines().filter(|l| !l.contains('─') && strip(l).starts_with(['t', ' '])).collect();
-        assert!(body.len() > 1, "{result:?}");
-        for line in body {
-            assert!(line.starts_with("\x1b[2m") && line.ends_with("\x1b[0m"), "{line:?} in {result:?}");
-        }
+        let rule = format!("\x1b[2m{}\x1b[0m\n", "─".repeat(20));
+        let expected = format!(
+            "{rule}\x1b[2mtitle: a front\x1b[0m\n\x1b[2m  matter value long\x1b[0m\n\x1b[2m  enough to wrap\x1b[0m\n{rule}\n"
+        );
+        assert!(result.starts_with(&expected), "{result:?}");
+    }
+
+    #[test]
+    fn front_matter_keeps_whitespace_only_lines_as_blank_lines() {
+        let md = "---\ntitle: x\n  \nkey: v\n---\n\nBody.";
+        let result = render_document(md, None, &Config::text_only(80));
+        assert!(result.contains("\x1b[2mtitle: x\x1b[0m\n\n\x1b[2mkey: v\x1b[0m\n"), "{result:?}");
     }
 
     #[test]
