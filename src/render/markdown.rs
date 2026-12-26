@@ -10,7 +10,7 @@ use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
 use crate::render::mermaid::{is_mermaid_lang, render_mermaid};
 use crate::render::plantuml::{self, is_plantuml_lang, render_plantuml};
-use crate::render::links::osc8_link_for;
+use crate::render::links::{osc8_label, osc8_link_for};
 
 /// Parse and render a markdown document to an ANSI string.
 pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config) -> String {
@@ -153,7 +153,7 @@ fn render_node<'a>(
             drop(data);
 
             let mut text = String::new();
-            collect_text(node, &mut text);
+            collect_heading_text(node, &mut text);
             // Inside a list item, stay within the item's indent like other blocks.
             let width = width_within(config, indent);
             let pad = padding(indent);
@@ -173,7 +173,7 @@ fn render_node<'a>(
             if lines.is_empty() {
                 lines.push("");
             }
-            let text_width = lines.iter().map(|l| display_width(l)).max().expect("there is at least one line");
+            let text_width = lines.iter().map(|l| visible_len(l)).max().expect("there is at least one line");
             // A rule somewhat wider than the text, as far as it fits.
             let rule = |c: &str, style: &str, margin: usize| {
                 format!("{pad}{}\n", styled(style, c.repeat(width.min(text_width + margin))))
@@ -893,6 +893,26 @@ fn collect_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
             for child in node.children() {
                 collect_text(child, output);
             }
+        }
+    }
+}
+
+/// The plain text of a heading, like [`collect_text`], but with its links kept
+/// clickable. They get no "(→ url)" suffix, which would end the heading's style.
+fn collect_heading_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
+    let url = match &node.data.borrow().value {
+        NodeValue::Link(link) => Some(link.url.clone()),
+        _ => None,
+    };
+    if let Some(url) = url {
+        let mut label = String::new();
+        collect_text(node, &mut label);
+        output.push_str(&osc8_label(&url, &label));
+    } else if node.first_child().is_none() {
+        collect_text(node, output);
+    } else {
+        for child in node.children() {
+            collect_heading_text(child, output);
         }
     }
 }
@@ -1903,6 +1923,44 @@ mod tests {
         let result = render_document("# ééééé\n\n## ééééé\n", None, &Config::text_only(80));
         assert!(result.contains(&"═".repeat(9)) && !result.contains(&"═".repeat(10)), "{result:?}");
         assert!(result.contains(&"─".repeat(7)) && !result.contains(&"─".repeat(8)), "{result:?}");
+    }
+
+    #[test]
+    fn link_in_heading_stays_clickable() {
+        // Keep a Changelog style: the version heading links to its diff.
+        let md = "## [1.2.0](https://example.com/compare/v1.1.0...v1.2.0) - 2026-01-01\n";
+        let result = render_document(md, None, &Config::text_only(80));
+        assert!(
+            result.contains("\x1b]8;;https://example.com/compare/v1.1.0...v1.2.0\x1b\\1.2.0\x1b]8;;\x1b\\ - 2026-01-01"),
+            "{result:?}"
+        );
+        // The rule still measures the visible text only.
+        assert_eq!(strip(&result), format!("\n1.2.0 - 2026-01-01\n{}\n\n", "─".repeat(20)));
+    }
+
+    #[test]
+    fn link_nested_in_heading_emphasis_stays_clickable() {
+        let result = render_document("### *see [docs](https://e.com)*\n", None, &Config::text_only(80));
+        assert!(result.contains("see \x1b]8;;https://e.com\x1b\\docs\x1b]8;;\x1b\\"), "{result:?}");
+    }
+
+    #[test]
+    fn link_without_destination_in_heading_is_plain_text() {
+        let result = render_document("## [text]()\n", None, &Config::text_only(80));
+        assert!(!result.contains("\x1b]8;;"), "{result:?}");
+        assert!(strip(&result).contains("text"), "{result:?}");
+    }
+
+    #[test]
+    fn long_linked_heading_keeps_link_on_every_wrapped_line() {
+        let md = "# [a linked heading that is long enough to wrap](https://e.com)\n";
+        let result = render_document(md, None, &Config::text_only(24));
+        let text_lines: Vec<&str> = result.lines().filter(|l| strip(l).trim_start().starts_with(char::is_alphabetic)).collect();
+        assert!(text_lines.len() > 1, "{result:?}");
+        for line in &text_lines {
+            assert!(line.contains("\x1b]8;;https://e.com\x1b\\"), "{line:?} in {result:?}");
+            assert!(visible_len(line) <= 24, "{line:?}");
+        }
     }
 
     #[test]
