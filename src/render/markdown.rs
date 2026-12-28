@@ -68,8 +68,8 @@ fn render_diagram(kind: DiagramKind, code: &str, config: &Config, indent: usize)
 /// The hint shown under a diagram that couldn't be rendered.
 fn diagram_hint(kind: DiagramKind, error: &str, config: &Config) -> String {
     match kind {
-        // The built-in renderer needs nothing installed, so its failures are
-        // about the diagram itself: show why.
+        // The built-in renderer is always there, so nothing needs installing:
+        // show why the diagram failed.
         DiagramKind::Mermaid if config.mermaid_binary.is_none() => {
             let reason = error.lines().next().unwrap_or_default();
             format!("Mermaid diagram not rendered: {reason}")

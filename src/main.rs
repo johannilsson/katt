@@ -41,7 +41,7 @@ struct Cli {
     #[arg(long)]
     no_mermaid: bool,
 
-    /// Render Mermaid with this mmdc binary (mermaid-cli) instead of the built-in renderer
+    /// Render Mermaid with this mmdc binary (mermaid-cli) only [default: mmdc on PATH, else built-in]
     #[arg(long, value_name = "PATH", env = "MMDC_PATH")]
     mermaid_binary: Option<String>,
 

@@ -59,7 +59,8 @@ pub struct Config {
     pub width: u16,
     pub images: bool,
     pub mermaid: bool,
-    /// Render Mermaid with this `mmdc` instead of the built-in renderer.
+    /// Render Mermaid with this `mmdc` only. If unset, `mmdc` from PATH is
+    /// used, or the built-in renderer without it.
     pub mermaid_binary: Option<String>,
     pub plantuml: bool,
     pub plantuml_binary: String,

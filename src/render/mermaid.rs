@@ -6,7 +6,7 @@ use crate::render::images::rasterize_svg;
 use crate::render::Config;
 use crate::terminal::Background;
 
-/// The `mmdc` tried when the built-in renderer can't draw a diagram.
+/// The `mmdc` used when it is on PATH and no `--mermaid-binary` is given.
 const DEFAULT_MMDC: &str = "mmdc";
 
 /// Scale the built-in renderer's SVG is rasterized at, matching `mmdc -s 3`
@@ -19,21 +19,46 @@ pub fn is_mermaid_lang(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("mermaid")
 }
 
-/// Render a Mermaid diagram source string to an image (see ADR-0006).
+/// Which renderer draws a diagram (see ADR-0007).
+#[derive(Debug, PartialEq, Eq)]
+enum Renderer<'a> {
+    /// `--mermaid-binary`: this `mmdc` only.
+    Mmdc(&'a str),
+    /// `mmdc` from PATH, then the built-in renderer if it fails.
+    MmdcThenBuiltin(&'a str),
+    /// No `mmdc` available.
+    Builtin,
+}
+
+fn choose_renderer(mermaid_binary: Option<&str>, mmdc_on_path: bool) -> Renderer<'_> {
+    match mermaid_binary {
+        Some(mmdc) => Renderer::Mmdc(mmdc),
+        None if mmdc_on_path => Renderer::MmdcThenBuiltin(DEFAULT_MMDC),
+        None => Renderer::Builtin,
+    }
+}
+
+/// Render a Mermaid diagram source string to an image (see ADR-0007).
 ///
-/// With `--mermaid-binary` set, `mmdc` renders it. Otherwise the built-in
-/// renderer does, and `mmdc` is only tried, if it is on PATH, for diagrams the
-/// built-in renderer rejects.
+/// `mmdc` renders it when it is on PATH (or given with `--mermaid-binary`),
+/// since its output matches mermaid.js. Otherwise the built-in renderer does,
+/// so diagrams work without Node.
 pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
-    if let Some(mmdc) = &config.mermaid_binary {
-        return render_mmdc(source, mmdc, config.background);
+    let mmdc_on_path = config.mermaid_binary.is_none() && which_mmdc(DEFAULT_MMDC).is_ok();
+    match choose_renderer(config.mermaid_binary.as_deref(), mmdc_on_path) {
+        Renderer::Mmdc(mmdc) => render_mmdc(source, mmdc, config.background),
+        Renderer::MmdcThenBuiltin(mmdc) => render_mmdc_then_builtin(source, mmdc, config.background),
+        Renderer::Builtin => render_builtin(source, config.background),
     }
-    match render_builtin(source, config.background) {
-        Ok(img) => Ok(img),
-        Err(e) if which_mmdc(DEFAULT_MMDC).is_ok() => render_mmdc(source, DEFAULT_MMDC, config.background)
-            .with_context(|| format!("built-in renderer failed ({e:#}), and so did {DEFAULT_MMDC}")),
-        Err(e) => Err(e),
-    }
+}
+
+/// Render with `mmdc`, and with the built-in renderer if `mmdc` fails (for
+/// example when Chromium can't start).
+fn render_mmdc_then_builtin(source: &str, mmdc: &str, background: Background) -> Result<DynamicImage> {
+    render_mmdc(source, mmdc, background).or_else(|e| {
+        render_builtin(source, background)
+            .with_context(|| format!("{mmdc} failed ({e:#}), and so did the built-in renderer"))
+    })
 }
 
 /// Render with the built-in pure-Rust renderer: Mermaid → SVG → resvg.
@@ -92,10 +117,16 @@ fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<Dynam
 
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
-        bail!("mmdc failed: {stderr}");
+        bail!("{}", mmdc_error(&stderr));
     }
 
     image::open(output_file.path()).context("failed to load Mermaid PNG output")
+}
+
+/// The line of `mmdc`'s stderr that says what went wrong. It starts with a
+/// blank line and ends with a JavaScript stack trace.
+fn mmdc_error(stderr: &str) -> &str {
+    stderr.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("mmdc exited with an error")
 }
 
 /// The mmdc theme for the terminal background: `dark` draws light lines and
@@ -166,6 +197,43 @@ mod tests {
         // Each size is rounded up to whole pixels, so allow for rounding.
         let expected = one.width() as f32 * BUILTIN_SCALE;
         assert!((img.width() as f32 - expected).abs() <= BUILTIN_SCALE, "{} vs {expected}", img.width());
+    }
+
+    #[test]
+    fn mmdc_on_path_is_preferred_over_builtin() {
+        assert_eq!(choose_renderer(None, true), Renderer::MmdcThenBuiltin("mmdc"));
+    }
+
+    #[test]
+    fn builtin_is_used_without_mmdc() {
+        assert_eq!(choose_renderer(None, false), Renderer::Builtin);
+    }
+
+    #[test]
+    fn mermaid_binary_is_used_alone() {
+        assert_eq!(choose_renderer(Some("/opt/mmdc"), true), Renderer::Mmdc("/opt/mmdc"));
+        assert_eq!(choose_renderer(Some("/opt/mmdc"), false), Renderer::Mmdc("/opt/mmdc"));
+    }
+
+    #[test]
+    fn failing_mmdc_falls_back_to_builtin() {
+        let img = render_mmdc_then_builtin("flowchart LR\n  A --> B", "katt-no-such-mmdc", Background::Dark).unwrap();
+        assert!(img.to_rgba8().pixels().any(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn fallback_error_names_both_renderers() {
+        let err = render_mmdc_then_builtin("this is not mermaid", "katt-no-such-mmdc", Background::Dark).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("katt-no-such-mmdc failed"), "{msg}");
+        assert!(msg.contains("built-in renderer"), "{msg}");
+    }
+
+    #[test]
+    fn mmdc_error_is_the_first_non_empty_line() {
+        let stderr = "\nUnknownDiagramError: No diagram type detected\n\ndetectType (mermaid.js:1:2)\n    at x\n";
+        assert_eq!(mmdc_error(stderr), "UnknownDiagramError: No diagram type detected");
+        assert_eq!(mmdc_error("\n \n"), "mmdc exited with an error");
     }
 
     #[test]
