@@ -3,7 +3,8 @@ use std::process::Command;
 use image::DynamicImage;
 use mermaid_rs_renderer::{render_with_options, RenderOptions, Theme};
 use crate::render::images::rasterize_svg;
-use crate::render::Config;
+use crate::render::diagrams::ensure_available;
+use crate::render::MermaidRenderer;
 use crate::terminal::Background;
 
 /// The `mmdc` used when it is on PATH and no `--mermaid-binary` is given.
@@ -30,11 +31,12 @@ enum Renderer<'a> {
     Builtin,
 }
 
-fn choose_renderer(mermaid_binary: Option<&str>, mmdc_on_path: bool) -> Renderer<'_> {
-    match mermaid_binary {
-        Some(mmdc) => Renderer::Mmdc(mmdc),
-        None if mmdc_on_path => Renderer::MmdcThenBuiltin(DEFAULT_MMDC),
-        None => Renderer::Builtin,
+/// `mmdc_on_path` is only asked when the answer matters.
+fn choose_renderer(requested: &MermaidRenderer, mmdc_on_path: impl FnOnce() -> bool) -> Renderer<'_> {
+    match requested {
+        MermaidRenderer::Mmdc(mmdc) => Renderer::Mmdc(mmdc),
+        MermaidRenderer::Auto if mmdc_on_path() => Renderer::MmdcThenBuiltin(DEFAULT_MMDC),
+        MermaidRenderer::Auto => Renderer::Builtin,
     }
 }
 
@@ -43,12 +45,11 @@ fn choose_renderer(mermaid_binary: Option<&str>, mmdc_on_path: bool) -> Renderer
 /// `mmdc` renders it when it is on PATH (or given with `--mermaid-binary`),
 /// since its output matches mermaid.js. Otherwise the built-in renderer does,
 /// so diagrams work without Node.
-pub fn render_mermaid(source: &str, config: &Config) -> Result<DynamicImage> {
-    let mmdc_on_path = config.mermaid_binary.is_none() && which_mmdc(DEFAULT_MMDC).is_ok();
-    match choose_renderer(config.mermaid_binary.as_deref(), mmdc_on_path) {
-        Renderer::Mmdc(mmdc) => render_mmdc(source, mmdc, config.background),
-        Renderer::MmdcThenBuiltin(mmdc) => render_mmdc_then_builtin(source, mmdc, config.background),
-        Renderer::Builtin => render_builtin(source, config.background),
+pub fn render_mermaid(source: &str, renderer: &MermaidRenderer, background: Background) -> Result<DynamicImage> {
+    match choose_renderer(renderer, || ensure_available(DEFAULT_MMDC).is_ok()) {
+        Renderer::Mmdc(mmdc) => render_mmdc(source, mmdc, background),
+        Renderer::MmdcThenBuiltin(mmdc) => render_mmdc_then_builtin(source, mmdc, background),
+        Renderer::Builtin => render_builtin(source, background),
     }
 }
 
@@ -81,9 +82,7 @@ fn builtin_theme(background: Background) -> Theme {
 
 /// Render with `mmdc` (mermaid-cli).
 fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<DynamicImage> {
-    if which_mmdc(mmdc).is_err() {
-        bail!("'{mmdc}' not found on PATH");
-    }
+    ensure_available(mmdc)?;
 
     // Write source to temp file
     let input_file = tempfile::Builder::new()
@@ -105,13 +104,11 @@ fn render_mmdc(source: &str, mmdc: &str, background: Background) -> Result<Dynam
 
     // Run mmdc
     let status = Command::new(mmdc)
-        .args([
-            "-i", input_file.path().to_str().unwrap(),
-            "-o", output_file.path().to_str().unwrap(),
-            "-b", "transparent",
-            "-t", mermaid_theme(background),
-            "-s", "3",
-        ])
+        .arg("-i")
+        .arg(input_file.path())
+        .arg("-o")
+        .arg(output_file.path())
+        .args(["-b", "transparent", "-t", mermaid_theme(background), "-s", "3"])
         .output()
         .with_context(|| format!("failed to run '{mmdc}'"))?;
 
@@ -136,17 +133,6 @@ fn mermaid_theme(background: Background) -> &'static str {
         Background::Dark => "dark",
         Background::Light => "default",
     }
-}
-
-/// Check if the mmdc binary exists and is executable.
-fn which_mmdc(binary: &str) -> Result<()> {
-    Command::new("which")
-        .arg(binary)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| ())
-        .context("mmdc not found")
 }
 
 #[cfg(test)]
@@ -201,18 +187,19 @@ mod tests {
 
     #[test]
     fn mmdc_on_path_is_preferred_over_builtin() {
-        assert_eq!(choose_renderer(None, true), Renderer::MmdcThenBuiltin("mmdc"));
+        assert_eq!(choose_renderer(&MermaidRenderer::Auto, || true), Renderer::MmdcThenBuiltin("mmdc"));
     }
 
     #[test]
     fn builtin_is_used_without_mmdc() {
-        assert_eq!(choose_renderer(None, false), Renderer::Builtin);
+        assert_eq!(choose_renderer(&MermaidRenderer::Auto, || false), Renderer::Builtin);
     }
 
     #[test]
     fn mermaid_binary_is_used_alone() {
-        assert_eq!(choose_renderer(Some("/opt/mmdc"), true), Renderer::Mmdc("/opt/mmdc"));
-        assert_eq!(choose_renderer(Some("/opt/mmdc"), false), Renderer::Mmdc("/opt/mmdc"));
+        let requested = MermaidRenderer::Mmdc("/opt/mmdc".into());
+        assert_eq!(choose_renderer(&requested, || true), Renderer::Mmdc("/opt/mmdc"));
+        assert_eq!(choose_renderer(&requested, || false), Renderer::Mmdc("/opt/mmdc"));
     }
 
     #[test]

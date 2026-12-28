@@ -1,7 +1,8 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use image::DynamicImage;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::process::Command;
 use std::rc::Rc;
 
 use crate::render::Config;
@@ -17,6 +18,18 @@ pub enum DiagramKind {
 /// Outcome of rendering one diagram: the image, or an error message.
 pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DiagramKey {
+    kind: DiagramKind,
+    source: String,
+}
+
+impl DiagramKey {
+    fn new(kind: DiagramKind, source: &str) -> Self {
+        Self { kind, source: source.to_string() }
+    }
+}
+
 /// Rendered diagrams, keyed by kind and source text.
 ///
 /// Rendering a diagram can mean starting an external process (`mmdc`, or a
@@ -29,7 +42,7 @@ pub type DiagramResult = std::result::Result<Rc<DynamicImage>, String>;
 /// the original sees the same cache.
 #[derive(Clone, Default)]
 pub struct DiagramCache {
-    entries: Rc<RefCell<HashMap<(DiagramKind, String), DiagramResult>>>,
+    entries: Rc<RefCell<HashMap<DiagramKey, DiagramResult>>>,
     /// Set once the PlantUML server has proved unreachable, so later diagrams
     /// go straight to the local `plantuml` instead of waiting on it again.
     plantuml_server_down: Rc<Cell<bool>>,
@@ -45,30 +58,31 @@ impl DiagramCache {
     }
 
     pub fn contains(&self, kind: DiagramKind, source: &str) -> bool {
-        self.entries.borrow().contains_key(&(kind, source.to_string()))
+        self.entries.borrow().contains_key(&DiagramKey::new(kind, source))
     }
 
+    /// Cache the outcome of rendering `source`. A failure is reported on stderr
+    /// here, so once per diagram.
     pub fn insert(&self, kind: DiagramKind, source: &str, result: DiagramResult) {
-        self.entries.borrow_mut().insert((kind, source.to_string()), result);
+        if let Err(e) = &result {
+            eprintln!("katt: {} render failed: {e}", kind.name());
+        }
+        self.entries.borrow_mut().insert(DiagramKey::new(kind, source), result);
     }
 
     /// Return the cached result for `source`, rendering it with `render` on a
-    /// miss. A failure is reported on stderr once, when it is first rendered.
+    /// miss.
     pub fn get_or_render(
         &self,
         kind: DiagramKind,
         source: &str,
         render: impl FnOnce() -> Result<DynamicImage>,
     ) -> DiagramResult {
-        let key = (kind, source.to_string());
-        if let Some(result) = self.entries.borrow().get(&key) {
+        if let Some(result) = self.entries.borrow().get(&DiagramKey::new(kind, source)) {
             return result.clone();
         }
         let result = render().map(Rc::new).map_err(|e| format!("{e:#}"));
-        if let Err(e) = &result {
-            eprintln!("katt: {} render failed: {e}", kind.name());
-        }
-        self.entries.borrow_mut().insert(key, result.clone());
+        self.insert(kind, source, result.clone());
         result
     }
 }
@@ -82,12 +96,22 @@ impl DiagramKind {
     }
 }
 
+/// Check that a renderer's `binary` exists and is executable.
+pub fn ensure_available(binary: &str) -> Result<()> {
+    Command::new("which")
+        .arg(binary)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|_| ())
+        .with_context(|| format!("'{binary}' not found on PATH"))
+}
+
 /// Display a rendered diagram at its natural size, scaled down only if it is
-/// wider than the terminal (see ADR-0003).
+/// wider than the terminal (see ADR-0003). It takes at least one column.
 pub fn display_diagram(img: &DynamicImage, config: &Config) -> Result<String> {
-    let cell_px = crate::terminal::cell_pixel_width().max(1);
-    let natural_cols = (img.width() / cell_px).min(u16::MAX as u32) as u16;
-    let display_cols = natural_cols.min(config.width);
+    let natural_cols = img.width() / crate::terminal::cell_size().width();
+    let display_cols = natural_cols.clamp(1, u32::from(config.width.max(1))) as u16;
     render_dynamic_image(img, config, Some(display_cols))
 }
 
