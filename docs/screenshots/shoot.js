@@ -7,8 +7,9 @@
 //   npm run shoot
 //
 // katt's real output is replayed in xterm.js inside headless Chromium, so the
-// shots don't depend on your terminal, font or colour scheme. Mermaid diagrams
-// need `mmdc` on PATH (or MMDC_PATH). Set KATT to use a different binary.
+// shots don't depend on your terminal, font or colour scheme. The Mermaid
+// screenshot needs `mmdc` on PATH, or it shows the built-in renderer's output.
+// Set KATT to use a different binary.
 
 const { chromium } = require('playwright');
 const { execFileSync } = require('child_process');

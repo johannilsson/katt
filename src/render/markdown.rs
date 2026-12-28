@@ -88,9 +88,9 @@ impl<'a> DiagramRenderer<'a> {
     /// The hint shown under a diagram that couldn't be rendered.
     fn hint(self, error: &str) -> String {
         match self {
-            // The built-in renderer needs nothing installed, so its failures are
-            // about the diagram itself: show why.
-            Self::Mermaid(MermaidRenderer::BuiltIn) => {
+            // The built-in renderer is always there, so nothing needs installing:
+            // show why the diagram failed.
+            Self::Mermaid(MermaidRenderer::Auto) => {
                 let reason = error.lines().next().unwrap_or("unknown error");
                 format!("Mermaid diagram not rendered: {reason}")
             }
@@ -1364,7 +1364,7 @@ mod tests {
 
     #[test]
     fn mermaid_builtin_failure_shows_reason_not_install_hint() {
-        let hint = DiagramRenderer::Mermaid(&MermaidRenderer::BuiltIn).hint("parse error at line 1\ndetails");
+        let hint = DiagramRenderer::Mermaid(&MermaidRenderer::Auto).hint("parse error at line 1\ndetails");
         assert_eq!(hint, "Mermaid diagram not rendered: parse error at line 1");
         let mmdc = MermaidRenderer::Mmdc("mmdc".into());
         assert!(DiagramRenderer::Mermaid(&mmdc).hint("x").contains("Install mmdc"));

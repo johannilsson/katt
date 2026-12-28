@@ -73,8 +73,9 @@ pub enum ImageOutput {
 /// What renders Mermaid diagrams.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MermaidRenderer {
-    BuiltIn,
-    /// This `mmdc` binary.
+    /// `mmdc` from PATH, or the built-in renderer if it is missing or fails.
+    Auto,
+    /// This `mmdc` binary only.
     Mmdc(String),
 }
 
