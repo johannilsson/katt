@@ -7,9 +7,26 @@ use crate::kitty_graphics::{transmit, Transmission};
 use crate::render::{image_sentinel, Config, ImageOutput};
 use crate::terminal::{CellSize, ImageProtocol};
 
-/// Pixels drawn per pixel an SVG covers on screen, in each direction. Above 1
-/// so it stays sharp on HiDPI terminals that report cells in logical points.
-const SVG_OVERSAMPLING: f32 = 2.0;
+/// How an SVG file is sized and drawn, by the terminal's pixel density.
+struct SvgScaling {
+    /// Pixels on screen per SVG pixel.
+    display: f32,
+    /// Pixels drawn per pixel on screen, in each direction.
+    oversampling: f32,
+}
+
+impl SvgScaling {
+    fn for_cell(cell: CellSize) -> Self {
+        if cell.is_hidpi() {
+            // The size a browser shows it at, drawn pixel for pixel.
+            Self { display: 2.0, oversampling: 1.0 }
+        } else {
+            // Oversampled, as a HiDPI terminal may report its cells in logical
+            // points.
+            Self { display: 1.0, oversampling: 2.0 }
+        }
+    }
+}
 
 /// The longest side an SVG file is drawn at. Kitty rejects images over 10000
 /// pixels on a side.
@@ -38,20 +55,22 @@ pub fn render_image(url: &str, base_dir: Option<&Path>, config: &Config) -> Resu
     }
 }
 
-/// Render an SVG at its natural size, scaled down only if it is wider than the
-/// terminal, drawing it at the resolution it is shown at.
+/// Render an SVG at its natural size, doubled on HiDPI terminals, scaled down
+/// only if it is then wider than the terminal. It is drawn for the size it is
+/// shown at.
 fn render_svg(tree: &Tree, config: &Config, cell: CellSize) -> Result<String> {
     if matches!(config.image_output, ImageOutput::Terminal(ImageProtocol::Sixel | ImageProtocol::Blocks)) {
         // Blocks show one pixel per column, so a size in cells means nothing.
         return render_dynamic_image(&rasterize_tree(tree, svg_scale(tree.size(), tree.size().width()))?, config, None);
     }
-    let cols = svg_cols(tree.size().width(), config.width, cell);
+    let scaling = SvgScaling::for_cell(cell);
+    let cols = svg_cols(tree.size().width() * scaling.display, config.width, cell);
     let shown_width = (u32::from(cols) * cell.width()) as f32;
-    let img = rasterize_tree(tree, svg_scale(tree.size(), shown_width * SVG_OVERSAMPLING))?;
+    let img = rasterize_tree(tree, svg_scale(tree.size(), shown_width * scaling.oversampling))?;
     render_dynamic_image(&img, config, Some(cols))
 }
 
-/// The columns an SVG `width` pixels wide takes: the nearest whole number, at
+/// The columns an SVG `width` pixels wide on screen takes: the nearest whole number, at
 /// least one and at most `max_cols`.
 fn svg_cols(width: f32, max_cols: u16, cell: CellSize) -> u16 {
     (width / cell.width() as f32).round().clamp(1.0, f32::from(max_cols.max(1))) as u16
@@ -342,12 +361,12 @@ mod tests {
     }
 
     /// Render an SVG of `width` × `height` for the Kitty pager, on a terminal
-    /// of 80 columns of 10 × 20 pixels: its size in pixels, and its columns.
-    fn stored_svg(width: u32, height: u32) -> (u32, u32, Option<u16>) {
+    /// of 80 columns of `cell`: its size in pixels, and its columns.
+    fn stored_svg(width: u32, height: u32, cell: CellSize) -> (u32, u32, Option<u16>) {
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#);
         let store = Rc::new(RefCell::new(KittyImageStore::new()));
         let config = Config { image_output: ImageOutput::Store(store.clone()), ..Config::text_only(80) };
-        render_svg(&parse_svg(svg.as_bytes()).unwrap(), &config, CellSize::new(10, 20).unwrap()).unwrap();
+        render_svg(&parse_svg(svg.as_bytes()).unwrap(), &config, cell).unwrap();
         let store = store.borrow();
         let image = &store.images[0];
         (image.pixel_width, image.pixel_height, image.display_cols)
@@ -355,16 +374,26 @@ mod tests {
 
     #[test]
     fn svg_is_drawn_at_twice_the_size_it_is_shown_at() {
-        assert_eq!(stored_svg(200, 100), (400, 200, Some(20)));
+        let cell = CellSize::new(10, 20).unwrap();
+        assert_eq!(stored_svg(200, 100, cell), (400, 200, Some(20)));
         // Wider than the terminal: drawn for the 800 pixels there are.
-        assert_eq!(stored_svg(3200, 1600), (1600, 800, Some(80)));
+        assert_eq!(stored_svg(3200, 1600, cell), (1600, 800, Some(80)));
         // Narrower than a column.
-        assert_eq!(stored_svg(4, 4), (20, 20, Some(1)));
+        assert_eq!(stored_svg(4, 4, cell), (20, 20, Some(1)));
+    }
+
+    #[test]
+    fn svg_is_shown_at_double_size_on_hidpi() {
+        let cell = CellSize::new(16, 32).unwrap();
+        // 25 columns of 16 pixels, drawn pixel for pixel.
+        assert_eq!(stored_svg(200, 100, cell), (400, 200, Some(25)));
+        // Too wide once doubled: capped at the terminal's 1280 pixels.
+        assert_eq!(stored_svg(1000, 500, cell), (1280, 640, Some(80)));
     }
 
     #[test]
     fn svg_size_is_limited() {
-        let (width, height, cols) = stored_svg(100, 100_000);
+        let (width, height, cols) = stored_svg(100, 100_000, CellSize::new(10, 20).unwrap());
         assert!(height <= 8192 && width >= 1, "{width}x{height}");
         assert_eq!(cols, Some(10));
 

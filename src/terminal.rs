@@ -12,6 +12,10 @@ pub fn height() -> u16 {
         .map_or(24, |(_, Height(h))| h)
 }
 
+/// The narrowest cell taken to be on a HiDPI screen: a 10 point font at double
+/// density, or a 20 point one at normal density.
+const HIDPI_CELL_WIDTH: u32 = 12;
+
 /// Size of one terminal cell in pixels. Neither side is ever zero, so it is
 /// safe to divide by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,14 @@ impl CellSize {
     /// `width_px` × `height_px` pixels, if the terminal reported them all.
     pub fn in_window(cols: u16, rows: u16, width_px: u16, height_px: u16) -> Option<Self> {
         Self::new(width_px.checked_div(cols)?.into(), height_px.checked_div(rows)?.into())
+    }
+
+    /// Whether the cell is so wide that its pixels are likely those of a HiDPI
+    /// screen. Terminals don't report their pixel density, so this is a guess:
+    /// a 12 point font is about 7 pixels wide at normal density, and 14 at
+    /// double.
+    pub fn is_hidpi(self) -> bool {
+        self.width >= HIDPI_CELL_WIDTH
     }
 
     pub fn width(self) -> u32 {
@@ -314,6 +326,14 @@ mod tests {
         assert_eq!(CellSize::new(10, 0), None);
         let size = CellSize::new(10, 20).unwrap();
         assert_eq!((size.width(), size.height()), (10, 20));
+    }
+
+    #[test]
+    fn wide_cells_are_hidpi() {
+        assert!(!CellSize::new(7, 14).unwrap().is_hidpi());
+        assert!(!CellSize::new(11, 22).unwrap().is_hidpi());
+        assert!(CellSize::new(12, 24).unwrap().is_hidpi());
+        assert!(CellSize::new(14, 28).unwrap().is_hidpi());
     }
 
     #[test]
