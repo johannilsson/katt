@@ -4,8 +4,8 @@ use resvg::usvg::{Size, Tree};
 use std::path::Path;
 use crate::ansi;
 use crate::kitty_graphics::{transmit, Transmission};
-use crate::render::{image_sentinel, Config, ImageOutput};
-use crate::terminal::{CellSize, ImageProtocol};
+use crate::render::{image_sentinel, svg_theme, Config, ImageOutput};
+use crate::terminal::{CellSize, ImageProtocol, ThemeColors};
 
 /// How an SVG file is sized and drawn, by the terminal's pixel density.
 struct SvgScaling {
@@ -45,7 +45,7 @@ enum LoadedImage {
 /// Render an image (by URL or file path) to an ANSI/terminal-graphics string.
 pub fn render_image(url: &str, base_dir: Option<&Path>, config: &Config) -> Result<String> {
     let cell = crate::terminal::cell_size();
-    match load_image(url, base_dir)? {
+    match load_image(url, base_dir, config.theme_colors.as_ref())? {
         LoadedImage::Bitmap(img) => {
             let natural_cols = img.width() / cell.width();
             let max_cols = (natural_cols > u32::from(config.width)).then_some(config.width);
@@ -174,17 +174,17 @@ fn blocks_encode(img: &DynamicImage, max_cols: u32) -> String {
 }
 
 /// Load an image from a file path or URL.
-fn load_image(url: &str, base_dir: Option<&Path>) -> Result<LoadedImage> {
+fn load_image(url: &str, base_dir: Option<&Path>, colors: Option<&ThemeColors>) -> Result<LoadedImage> {
     if url.starts_with("http://") || url.starts_with("https://") {
         load_remote_image(url).map(LoadedImage::Bitmap)
     } else if url.starts_with("data:") {
         bail!("data: URI images not yet supported")
     } else {
-        load_local_image(url, base_dir)
+        load_local_image(url, base_dir, colors)
     }
 }
 
-fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<LoadedImage> {
+fn load_local_image(url: &str, base_dir: Option<&Path>, colors: Option<&ThemeColors>) -> Result<LoadedImage> {
     let path = url.strip_prefix("file://").unwrap_or(url);
     let path = Path::new(path);
 
@@ -199,6 +199,10 @@ fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<LoadedImage> {
     if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         let data = std::fs::read(&resolved)
             .with_context(|| format!("failed to read SVG '{}'", resolved.display()))?;
+        let data = match colors {
+            Some(colors) => svg_theme::apply(data, colors),
+            None => data,
+        };
         parse_svg(&data).map(|tree| LoadedImage::Svg(Box::new(tree)))
     } else {
         image::open(&resolved)

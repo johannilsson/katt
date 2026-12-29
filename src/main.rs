@@ -164,6 +164,8 @@ fn render_config(cli: &Cli) -> render::Config {
         }),
         theme: cli.theme.clone().unwrap_or_else(|| default_theme(background).to_string()),
         background,
+        // An explicit --background says not to go by what the terminal reports.
+        theme_colors: matches!(cli.background, BackgroundArg::Auto).then(terminal::query_theme_colors).flatten(),
         image_output: render::ImageOutput::Terminal(cli.image_protocol.resolve()),
         diagram_cache: render::DiagramCache::default(),
     }

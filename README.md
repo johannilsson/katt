@@ -26,6 +26,10 @@ katt --pager long-doc.md
 - **Clickable links** using OSC 8 hyperlinks, with the URL shown alongside
 - **Inline images** (PNG, JPEG, GIF, WebP and SVG) using the best protocol
   your terminal supports
+- **Themed diagrams**: SVG files made by
+  [Diagrams](https://markupartist.com/diagrams/) are drawn in your terminal's
+  colours, when it reports them and `--background` is left at `auto`. This is
+  specific to Diagrams: other SVG files keep their own colours
 - **Mermaid diagrams** rendered as images, not ASCII art
 - **PlantUML diagrams** (` ```plantuml ` / ` ```puml ` fences) rendered as images too
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
