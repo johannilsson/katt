@@ -1,17 +1,88 @@
 use anyhow::{bail, Context, Result};
 use image::DynamicImage;
+use resvg::usvg::{Size, Tree};
 use std::path::Path;
 use crate::ansi;
 use crate::kitty_graphics::{transmit, Transmission};
 use crate::render::{image_sentinel, Config, ImageOutput};
-use crate::terminal::ImageProtocol;
+use crate::terminal::{CellSize, ImageProtocol};
+
+/// How an SVG file is sized and drawn, by the terminal's pixel density.
+struct SvgScaling {
+    /// Pixels on screen per SVG pixel.
+    display: f32,
+    /// Pixels drawn per pixel on screen, in each direction.
+    oversampling: f32,
+}
+
+impl SvgScaling {
+    fn for_cell(cell: CellSize) -> Self {
+        if cell.is_hidpi() {
+            // The size a browser shows it at, drawn pixel for pixel.
+            Self { display: 2.0, oversampling: 1.0 }
+        } else {
+            // Oversampled, as a HiDPI terminal may report its cells in logical
+            // points.
+            Self { display: 1.0, oversampling: 2.0 }
+        }
+    }
+}
+
+/// The longest side an SVG file is drawn at. Kitty rejects images over 10000
+/// pixels on a side.
+const SVG_MAX_SIDE: f32 = 8192.0;
+
+/// The most pixels an SVG file is drawn at: 64 MB as RGBA.
+const SVG_MAX_PIXELS: f32 = 16.0 * 1024.0 * 1024.0;
+
+/// An image as loaded, before its size on screen is known.
+enum LoadedImage {
+    Bitmap(DynamicImage),
+    /// Not drawn yet, so that it can be drawn at the size it is shown at.
+    Svg(Box<Tree>),
+}
 
 /// Render an image (by URL or file path) to an ANSI/terminal-graphics string.
 pub fn render_image(url: &str, base_dir: Option<&Path>, config: &Config) -> Result<String> {
-    let img = load_image(url, base_dir)?;
-    let natural_cols = img.width() / crate::terminal::cell_size().width();
-    let max_cols = (natural_cols > u32::from(config.width)).then_some(config.width);
-    render_dynamic_image(&img, config, max_cols)
+    let cell = crate::terminal::cell_size();
+    match load_image(url, base_dir)? {
+        LoadedImage::Bitmap(img) => {
+            let natural_cols = img.width() / cell.width();
+            let max_cols = (natural_cols > u32::from(config.width)).then_some(config.width);
+            render_dynamic_image(&img, config, max_cols)
+        }
+        LoadedImage::Svg(tree) => render_svg(&tree, config, cell),
+    }
+}
+
+/// Render an SVG at its natural size, doubled on HiDPI terminals, scaled down
+/// only if it is then wider than the terminal. It is drawn for the size it is
+/// shown at.
+fn render_svg(tree: &Tree, config: &Config, cell: CellSize) -> Result<String> {
+    if matches!(config.image_output, ImageOutput::Terminal(ImageProtocol::Sixel | ImageProtocol::Blocks)) {
+        // Blocks show one pixel per column, so a size in cells means nothing.
+        return render_dynamic_image(&rasterize_tree(tree, svg_scale(tree.size(), tree.size().width()))?, config, None);
+    }
+    let scaling = SvgScaling::for_cell(cell);
+    let cols = svg_cols(tree.size().width() * scaling.display, config.width, cell);
+    let shown_width = (u32::from(cols) * cell.width()) as f32;
+    let img = rasterize_tree(tree, svg_scale(tree.size(), shown_width * scaling.oversampling))?;
+    render_dynamic_image(&img, config, Some(cols))
+}
+
+/// The columns an SVG `width` pixels wide on screen takes: the nearest whole number, at
+/// least one and at most `max_cols`.
+fn svg_cols(width: f32, max_cols: u16, cell: CellSize) -> u16 {
+    (width / cell.width() as f32).round().clamp(1.0, f32::from(max_cols.max(1))) as u16
+}
+
+/// The scale that draws an SVG of `size` `target_width` pixels wide, or as
+/// near to it as the limits on a drawn SVG's size allow.
+fn svg_scale(size: Size, target_width: f32) -> f32 {
+    let (width, height) = (size.width(), size.height());
+    (target_width / width)
+        .min(SVG_MAX_SIDE / width.max(height))
+        .min((SVG_MAX_PIXELS / width / height).sqrt())
 }
 
 /// Render an already-decoded `DynamicImage` to a terminal graphics string.
@@ -103,9 +174,9 @@ fn blocks_encode(img: &DynamicImage, max_cols: u32) -> String {
 }
 
 /// Load an image from a file path or URL.
-fn load_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> {
+fn load_image(url: &str, base_dir: Option<&Path>) -> Result<LoadedImage> {
     if url.starts_with("http://") || url.starts_with("https://") {
-        load_remote_image(url)
+        load_remote_image(url).map(LoadedImage::Bitmap)
     } else if url.starts_with("data:") {
         bail!("data: URI images not yet supported")
     } else {
@@ -113,7 +184,7 @@ fn load_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> {
     }
 }
 
-fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> {
+fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<LoadedImage> {
     let path = url.strip_prefix("file://").unwrap_or(url);
     let path = Path::new(path);
 
@@ -128,9 +199,10 @@ fn load_local_image(url: &str, base_dir: Option<&Path>) -> Result<DynamicImage> 
     if resolved.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         let data = std::fs::read(&resolved)
             .with_context(|| format!("failed to read SVG '{}'", resolved.display()))?;
-        rasterize_svg(&data, 1.0)
+        parse_svg(&data).map(|tree| LoadedImage::Svg(Box::new(tree)))
     } else {
         image::open(&resolved)
+            .map(LoadedImage::Bitmap)
             .with_context(|| format!("failed to open image '{}'", resolved.display()))
     }
 }
@@ -171,8 +243,11 @@ fn pick_family(installed: &[String], preferred: &[&str]) -> Option<String> {
 /// Rasterize an SVG at `scale` times its natural size. Diagrams use a scale
 /// above 1 so they stay sharp on HiDPI terminals (see ADR-0003).
 pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
-    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
-    use resvg::tiny_skia::{Pixmap, Transform};
+    rasterize_tree(&parse_svg(svg_data)?, scale)
+}
+
+fn parse_svg(svg_data: &[u8]) -> Result<Tree> {
+    use resvg::usvg::{FontdbResolver, Options, Resolvers};
     use std::sync::LazyLock;
 
     // Loading system fonts scans every font file, so do it once per run (and
@@ -180,8 +255,11 @@ pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
     static FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(system_fonts));
 
     let resolvers = Resolvers { font: &*FONTS, ..Resolvers::default() };
-    let tree = Tree::from_data(svg_data, &Options::default(), &resolvers)
-        .context("failed to parse SVG")?;
+    Tree::from_data(svg_data, &Options::default(), &resolvers).context("failed to parse SVG")
+}
+
+fn rasterize_tree(tree: &Tree, scale: f32) -> Result<DynamicImage> {
+    use resvg::tiny_skia::{Pixmap, Transform};
 
     let size = tree.size();
     let width = (size.width() * scale).ceil() as u32;
@@ -190,7 +268,7 @@ pub fn rasterize_svg(svg_data: &[u8], scale: f32) -> Result<DynamicImage> {
     let mut pixmap = Pixmap::new(width, height)
         .context("failed to create pixmap")?;
 
-    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    resvg::render(tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
 
     // tiny-skia stores premultiplied alpha; the image crate expects straight.
     let mut rgba_data = Vec::with_capacity(pixmap.data().len());
@@ -229,6 +307,9 @@ fn load_remote_image(url: &str) -> Result<DynamicImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::KittyImageStore;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     const SQUARE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="4"><rect x="0" y="0" width="5" height="4" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
 
@@ -277,6 +358,55 @@ mod tests {
         let installed = ["Cantarell".to_string()];
         assert_eq!(pick_family(&installed, &["Arial"]).as_deref(), Some("Cantarell"));
         assert_eq!(pick_family(&[], &["Arial"]), None);
+    }
+
+    /// Render an SVG of `width` × `height` for the Kitty pager, on a terminal
+    /// of 80 columns of `cell`: its size in pixels, and its columns.
+    fn stored_svg(width: u32, height: u32, cell: CellSize) -> (u32, u32, Option<u16>) {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#);
+        let store = Rc::new(RefCell::new(KittyImageStore::new()));
+        let config = Config { image_output: ImageOutput::Store(store.clone()), ..Config::text_only(80) };
+        render_svg(&parse_svg(svg.as_bytes()).unwrap(), &config, cell).unwrap();
+        let store = store.borrow();
+        let image = &store.images[0];
+        (image.pixel_width, image.pixel_height, image.display_cols)
+    }
+
+    #[test]
+    fn svg_is_drawn_at_twice_the_size_it_is_shown_at() {
+        let cell = CellSize::new(10, 20).unwrap();
+        assert_eq!(stored_svg(200, 100, cell), (400, 200, Some(20)));
+        // Wider than the terminal: drawn for the 800 pixels there are.
+        assert_eq!(stored_svg(3200, 1600, cell), (1600, 800, Some(80)));
+        // Narrower than a column.
+        assert_eq!(stored_svg(4, 4, cell), (20, 20, Some(1)));
+    }
+
+    #[test]
+    fn svg_is_shown_at_double_size_on_hidpi() {
+        let cell = CellSize::new(16, 32).unwrap();
+        // 25 columns of 16 pixels, drawn pixel for pixel.
+        assert_eq!(stored_svg(200, 100, cell), (400, 200, Some(25)));
+        // Too wide once doubled: capped at the terminal's 1280 pixels.
+        assert_eq!(stored_svg(1000, 500, cell), (1280, 640, Some(80)));
+    }
+
+    #[test]
+    fn svg_size_is_limited() {
+        let (width, height, cols) = stored_svg(100, 100_000, CellSize::new(10, 20).unwrap());
+        assert!(height <= 8192 && width >= 1, "{width}x{height}");
+        assert_eq!(cols, Some(10));
+
+        let square = Size::from_wh(5000.0, 5000.0).unwrap();
+        let side = 5000.0 * svg_scale(square, 8000.0);
+        assert!((side - 4096.0).abs() < 1.0, "{side}");
+    }
+
+    #[test]
+    fn svg_as_blocks_keeps_a_column_per_pixel() {
+        let tree = parse_svg(SQUARE).unwrap();
+        let out = render_svg(&tree, &Config::text_only(80), CellSize::new(10, 20).unwrap()).unwrap();
+        assert_eq!(out.lines().next().unwrap().matches('▀').count(), 10);
     }
 
     #[test]
