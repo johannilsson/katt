@@ -28,20 +28,28 @@ pub fn osc8_link(url: &str, label: &str) -> String {
     format!("{}{}", hyperlink(url, label), ansi::styled(ansi::DIM, format!(" (→ {url})")))
 }
 
+/// `label` as a clickable link to `url`, without the "(→ url)" suffix, for
+/// text that stays plain, such as a heading. Without a destination
+/// (`[text]()`) it is just `label`.
+pub fn osc8_label(url: &str, label: &str) -> String {
+    if url.is_empty() {
+        label.to_string()
+    } else {
+        hyperlink(url, label)
+    }
+}
+
 /// Like [`osc8_link`], but omits the "(→ url)" suffix when the visible link
 /// text already is the URL (autolinks such as `<https://x.com>` or
 /// `<me@x.com>`, or bare `www.x.com`, which only gains an `http://`), where
 /// repeating it would only add noise.
 pub fn osc8_link_for(url: &str, label: &str, plain_label: &str) -> String {
-    // A link with no destination (`[text]()`) has nothing to open or show.
-    if url.is_empty() {
-        return label.to_string();
-    }
     let same = plain_label == url
         || url.strip_prefix("mailto:") == Some(plain_label)
         || (plain_label.starts_with("www.") && url.strip_prefix("http://") == Some(plain_label));
-    if same {
-        hyperlink(url, label)
+    // A link with no destination (`[text]()`) has nothing to open or show.
+    if url.is_empty() || same {
+        osc8_label(url, label)
     } else {
         osc8_link(url, label)
     }
@@ -89,6 +97,12 @@ mod tests {
         // URL minus its scheme still shows where it goes.
         let s = osc8_link_for("http://x.com", "x.com", "x.com");
         assert!(s.contains("(→ http://x.com)"), "{s:?}");
+    }
+
+    #[test]
+    fn label_link_has_no_suffix() {
+        assert_eq!(osc8_label("http://a", "x"), "\x1b]8;;http://a\x1b\\x\x1b]8;;\x1b\\");
+        assert_eq!(osc8_label("", "x"), "x");
     }
 
     #[test]
