@@ -26,6 +26,10 @@ katt --pager long-doc.md
 - **Clickable links** using OSC 8 hyperlinks, with the URL shown alongside
 - **Inline images** (PNG, JPEG, GIF, WebP and SVG) using the best protocol
   your terminal supports
+- **Themed diagrams**: SVG files made by
+  [Diagrams](https://markupartist.com/diagrams/) are drawn in your terminal's
+  colours, when it reports them and `--background` is left at `auto`. This is
+  specific to Diagrams: other SVG files keep their own colours
 - **Mermaid diagrams** rendered as images, not ASCII art
 - **PlantUML diagrams** (` ```plantuml ` / ` ```puml ` fences) rendered as images too
 - **Built-in pagers** that keep images intact while you scroll, and reload when the file changes
@@ -57,15 +61,23 @@ cargo install --path .
 
 ### Mermaid diagrams
 
-Mermaid diagrams work out of the box: katt renders them itself with
-[mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer), a
-pure-Rust renderer, so you don't need Node or a browser.
+Mermaid diagrams work out of the box: katt has a built-in renderer,
+[mermaid-rs-renderer](https://github.com/1jehuang/mermaid-rs-renderer), so you
+don't need Node or a browser.
 
-If a diagram fails to render, katt shows it as a code block with the reason.
-If [mermaid-cli](https://github.com/mermaid-js/mermaid-cli) (`mmdc`) is on
-your `PATH`, katt tries it for diagrams the built-in renderer rejects. To
-render every diagram with `mmdc`, for the closest match to mermaid.js, pass
-`--mermaid-binary <PATH>` or set `MMDC_PATH`.
+For output that matches mermaid.js, install
+[mermaid-cli](https://github.com/mermaid-js/mermaid-cli):
+
+```bash
+npm install -g @mermaid-js/mermaid-cli
+```
+
+When `mmdc` is on your `PATH`, katt uses it, and falls back to the built-in
+renderer if it fails. It starts a browser for each new diagram, so it is slower.
+To use a specific `mmdc`, without the fallback, pass `--mermaid-binary <PATH>`
+or set `MMDC_PATH`.
+
+If a diagram can't be rendered, katt shows it as a code block with a hint.
 
 ### PlantUML diagrams (optional)
 
@@ -155,7 +167,7 @@ Pass `--width` to keep a fixed width instead.
 | `--background <BG>`         | `auto`, `dark` or `light`: the terminal background diagrams and code are coloured for |
 | `--no-images`               | Don't render images                                           |
 | `--no-mermaid`              | Show Mermaid blocks as code                                   |
-| `--mermaid-binary <PATH>`   | Render Mermaid with `mmdc` instead of the built-in renderer (`MMDC_PATH`) |
+| `--mermaid-binary <PATH>`   | Render Mermaid with this `mmdc` only (`MMDC_PATH`) |
 | `--no-plantuml`             | Show PlantUML blocks as code                                  |
 | `--plantuml-binary <PATH>`  | Path to `plantuml` (`PLANTUML_PATH`)                          |
 | `--plantuml-server <URL>`  | Render PlantUML via a server (`PLANTUML_SERVER`)              |

@@ -52,7 +52,7 @@ struct Cli {
     #[arg(long)]
     no_mermaid: bool,
 
-    /// Render Mermaid with this mmdc binary (mermaid-cli) instead of the built-in renderer
+    /// Render Mermaid with this mmdc binary (mermaid-cli) only [default: mmdc on PATH, else built-in]
     #[arg(long, value_name = "PATH", env = "MMDC_PATH")]
     mermaid_binary: Option<String>,
 
@@ -156,7 +156,7 @@ fn render_config(cli: &Cli) -> render::Config {
         images: !cli.no_images,
         mermaid: (!cli.no_mermaid).then(|| match &cli.mermaid_binary {
             Some(mmdc) => render::MermaidRenderer::Mmdc(mmdc.clone()),
-            None => render::MermaidRenderer::BuiltIn,
+            None => render::MermaidRenderer::Auto,
         }),
         plantuml: (!cli.no_plantuml).then(|| render::PlantUml {
             binary: cli.plantuml_binary.clone(),
@@ -164,6 +164,8 @@ fn render_config(cli: &Cli) -> render::Config {
         }),
         theme: cli.theme.clone().unwrap_or_else(|| default_theme(background).to_string()),
         background,
+        // An explicit --background says not to go by what the terminal reports.
+        theme_colors: matches!(cli.background, BackgroundArg::Auto).then(terminal::query_theme_colors).flatten(),
         image_output: render::ImageOutput::Terminal(cli.image_protocol.resolve()),
         diagram_cache: render::DiagramCache::default(),
     }
@@ -421,6 +423,10 @@ mod tests {
         let config = |args: &[&str]| {
             render_config(&Cli::try_parse_from([&["katt", "--background", "dark", "--image-protocol", "blocks"], args].concat()).unwrap())
         };
+        // `MMDC_PATH` may be set where the tests run.
+        if std::env::var_os("MMDC_PATH").is_none() {
+            assert_eq!(config(&[]).mermaid, Some(MermaidRenderer::Auto));
+        }
         let mmdc = config(&["--mermaid-binary", "/opt/mmdc"]);
         assert_eq!(mmdc.mermaid, Some(MermaidRenderer::Mmdc("/opt/mmdc".into())));
         assert_eq!(config(&["--no-mermaid", "--mermaid-binary", "/opt/mmdc"]).mermaid, None);

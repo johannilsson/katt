@@ -4,7 +4,7 @@ use std::rc::Rc;
 use crate::ansi;
 use crate::input::Source;
 use crate::kitty_pager::{DocItem, KittyDocument, KittyImage};
-use crate::terminal::{Background, ImageProtocol};
+use crate::terminal::{Background, ImageProtocol, ThemeColors};
 
 mod markdown;
 mod code;
@@ -14,6 +14,7 @@ mod mermaid;
 mod plantuml;
 mod plantuml_server;
 mod links;
+mod svg_theme;
 
 pub use markdown::render_document;
 pub use code::parse_theme;
@@ -73,8 +74,9 @@ pub enum ImageOutput {
 /// What renders Mermaid diagrams.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MermaidRenderer {
-    BuiltIn,
-    /// This `mmdc` binary.
+    /// `mmdc` from PATH, or the built-in renderer if it is missing or fails.
+    Auto,
+    /// This `mmdc` binary only.
     Mmdc(String),
 }
 
@@ -100,6 +102,9 @@ pub struct Config {
     pub theme: String,
     /// The terminal background; diagrams are drawn to match it.
     pub background: Background,
+    /// The terminal's colours, which SVG files made by Diagrams are drawn in.
+    /// `None` leaves their own colours.
+    pub theme_colors: Option<ThemeColors>,
     pub image_output: ImageOutput,
     /// Rendered mermaid/PlantUML diagrams, shared by every clone of this
     /// config so re-renders (pager resize, file change) reuse them.
@@ -118,6 +123,7 @@ impl Config {
             plantuml: None,
             theme: "base16-ocean.dark".to_string(),
             background: Background::Dark,
+            theme_colors: None,
             image_output: ImageOutput::Terminal(ImageProtocol::Blocks),
             diagram_cache: DiagramCache::default(),
         }

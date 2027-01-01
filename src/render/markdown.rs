@@ -1,9 +1,9 @@
 use comrak::{Arena, Options, parse_document};
-use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
+use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListDelimType, ListType, TableAlignment};
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use crate::ansi::{char_width, style_lines_separately, styled, visible_len, BOLD, DIM, ITALIC, RESET};
+use crate::ansi::{char_width, strip, style_lines_separately, styled, visible_len, BOLD, DIM, ITALIC, RESET};
 use crate::render::{Config, MermaidRenderer, PlantUml, SENTINEL_START};
 use crate::render::code::highlight_code;
 use crate::render::images::render_image;
@@ -88,9 +88,9 @@ impl<'a> DiagramRenderer<'a> {
     /// The hint shown under a diagram that couldn't be rendered.
     fn hint(self, error: &str) -> String {
         match self {
-            // The built-in renderer needs nothing installed, so its failures are
-            // about the diagram itself: show why.
-            Self::Mermaid(MermaidRenderer::BuiltIn) => {
+            // The built-in renderer is always there, so nothing needs installing:
+            // show why the diagram failed.
+            Self::Mermaid(MermaidRenderer::Auto) => {
                 let reason = error.lines().next().unwrap_or("unknown error");
                 format!("Mermaid diagram not rendered: {reason}")
             }
@@ -173,7 +173,7 @@ fn render_node<'a>(
             if lines.is_empty() {
                 lines.push("");
             }
-            let text_width = lines.iter().map(|l| visible_len(l)).max().expect("there is at least one line");
+            let text_width = lines.iter().map(|l| display_width(&strip(l))).max().expect("there is at least one line");
             // A rule somewhat wider than the text, as far as it fits.
             let rule = |c: &str, style: &str, margin: usize| {
                 format!("{pad}{}\n", styled(style, c.repeat(width.min(text_width + margin))))
@@ -261,6 +261,11 @@ fn render_node<'a>(
             let list_type = list.list_type;
             let item_spacing = if list.tight { Spacing::Tight } else { Spacing::Loose };
             let start = list.start;
+            // `1)` lists keep their parenthesis, as written.
+            let delimiter = match list.delimiter {
+                ListDelimType::Period => '.',
+                ListDelimType::Paren => ')',
+            };
             drop(data);
 
             let mut counter = start;
@@ -275,7 +280,7 @@ fn render_node<'a>(
                     }
                     _ => match list_type {
                         ListType::Bullet => "•".to_string(),
-                        ListType::Ordered => format!("{number}."),
+                        ListType::Ordered => format!("{number}{delimiter}"),
                     },
                 };
                 drop(child_data);
@@ -1166,7 +1171,6 @@ fn word_len(s: &str) -> usize {
 mod tests {
     use super::*;
     use crate::render::image_sentinel;
-    use crate::ansi::strip;
 
     fn code_block_borders(result: &str) -> (usize, usize) {
         let top = result.lines().find(|l| l.contains('┌')).expect("top border");
@@ -1384,7 +1388,7 @@ mod tests {
 
     #[test]
     fn mermaid_builtin_failure_shows_reason_not_install_hint() {
-        let hint = DiagramRenderer::Mermaid(&MermaidRenderer::BuiltIn).hint("parse error at line 1\ndetails");
+        let hint = DiagramRenderer::Mermaid(&MermaidRenderer::Auto).hint("parse error at line 1\ndetails");
         assert_eq!(hint, "Mermaid diagram not rendered: parse error at line 1");
         let mmdc = MermaidRenderer::Mmdc("mmdc".into());
         assert!(DiagramRenderer::Mermaid(&mmdc).hint("x").contains("Install mmdc"));
@@ -1913,6 +1917,13 @@ mod tests {
     }
 
     #[test]
+    fn ordered_list_keeps_parenthesis_delimiter() {
+        let result = render_document("1) a\n2) b\n", None, &Config::text_only(80));
+        assert!(result.contains("1)\x1b[0m a") && result.contains("2)\x1b[0m b"), "{result:?}");
+        assert!(!result.contains("1."), "{result:?}");
+    }
+
+    #[test]
     fn ordered_list_default_starts_at_one() {
         let result = render_document("1. a\n2. b\n", None, &Config::text_only(80));
         assert!(result.contains("1.\x1b[0m") && result.contains("2.\x1b[0m"), "{result:?}");
@@ -1936,6 +1947,13 @@ mod tests {
         );
         // The rule still measures the visible text only.
         assert_eq!(strip(&result), format!("\n1.2.0 - 2026-01-01\n{}\n\n", "─".repeat(20)));
+    }
+
+    #[test]
+    fn heading_rule_fits_emoji_next_to_a_link() {
+        // The heart is two columns wide only together with its variation selector.
+        let result = render_document("## \u{2764}\u{fe0f} [docs](https://e.com)\n", None, &Config::text_only(80));
+        assert!(strip(&result).contains(&format!("docs\n{}\n", "─".repeat(9))), "{result:?}");
     }
 
     #[test]
@@ -2027,6 +2045,9 @@ mod tests {
         assert!(!auto.contains('→'), "{auto:?}");
         let mail = render_document("<me@x.com>\n", None, &Config::text_only(80));
         assert!(!mail.contains('→'), "{mail:?}");
+        let www = render_document("see www.x.com/a\n", None, &Config::text_only(80));
+        assert!(!www.contains('→'), "{www:?}");
+        assert!(www.contains("\x1b]8;;http://www.x.com/a\x1b\\"), "{www:?}");
         let named = render_document("[site](https://x.com)\n", None, &Config::text_only(80));
         assert!(named.contains("(→ https://x.com)"), "{named:?}");
     }
@@ -2474,7 +2495,7 @@ mod tests {
             // Bullet, nested and ordered lists, with start numbers
             "• Bullet with dash\n• Second bullet\n  • Nested bullet\n    • Deeper bullet\n",
             "1. First\n2. Second\n   1. Nested ordered\n3. Third\n",
-            "7. Starts at seven\n8. Eight\n",
+            "7) Starts at seven\n8) Eight\n",
             "• Loose list item\n\n  with a second paragraph.\n",
             // Links show their destination; autolinks don't repeat it
             "inline link (→ https://commonmark.org)",
@@ -2513,7 +2534,7 @@ mod tests {
             // Strikethrough with one and two tildes
             "Struck through and single tilde.",
             // Extended autolinks
-            "Bare URL: https://github.com and www.example.com (→ http://www.example.com)",
+            "Bare URL: https://github.com and www.example.com",
             // Footnotes in text, headings and table cells
             "A sentence with a footnote.[1] Another with a named one.[note]",
             "### Heading with a footnote[1]\n",

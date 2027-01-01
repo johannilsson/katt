@@ -1,7 +1,7 @@
 # ADR-0006: Built-in Mermaid Rendering with mermaid-rs-renderer
 
 **Date**: 2026-12-07
-**Status**: Accepted (amends ADR-0002 and ADR-0003)
+**Status**: Accepted (amends ADR-0002 and ADR-0003; renderer order changed by ADR-0007)
 
 ## Context
 

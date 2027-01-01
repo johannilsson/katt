@@ -12,6 +12,10 @@ pub fn height() -> u16 {
         .map_or(24, |(_, Height(h))| h)
 }
 
+/// The narrowest cell taken to be on a HiDPI screen: a 10 point font at double
+/// density, or a 20 point one at normal density.
+const HIDPI_CELL_WIDTH: u32 = 12;
+
 /// Size of one terminal cell in pixels. Neither side is ever zero, so it is
 /// safe to divide by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,14 @@ impl CellSize {
     /// `width_px` × `height_px` pixels, if the terminal reported them all.
     pub fn in_window(cols: u16, rows: u16, width_px: u16, height_px: u16) -> Option<Self> {
         Self::new(width_px.checked_div(cols)?.into(), height_px.checked_div(rows)?.into())
+    }
+
+    /// Whether the cell is so wide that its pixels are likely those of a HiDPI
+    /// screen. Terminals don't report their pixel density, so this is a guess:
+    /// a 12 point font is about 7 pixels wide at normal density, and 14 at
+    /// double.
+    pub fn is_hidpi(self) -> bool {
+        self.width >= HIDPI_CELL_WIDTH
     }
 
     pub fn width(self) -> u32 {
@@ -116,7 +128,7 @@ fn query_tty(request: &[u8], done: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         let mut byte = [0u8; 1];
         while let Ok(1) = tty.read(&mut byte) {
             buf.push(byte[0]);
-            if done(&buf) || buf.len() > 256 {
+            if done(&buf) || buf.len() > 1024 {
                 break;
             }
         }
@@ -250,6 +262,57 @@ pub enum Background {
     Light,
 }
 
+/// A colour as the terminal reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// The colours of the terminal's theme that SVG diagrams are drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeColors {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    /// ANSI colour 1.
+    pub red: Rgb,
+    /// ANSI colour 2.
+    pub green: Rgb,
+    /// ANSI colour 3.
+    pub yellow: Rgb,
+    /// ANSI colour 4.
+    pub blue: Rgb,
+}
+
+/// The queries for the foreground, the background and ANSI colours 1 to 4.
+#[cfg(unix)]
+const THEME_COLORS_QUERY: &[u8] =
+    b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;3;?\x1b\\\x1b]4;4;?\x1b\\";
+
+/// Ask the terminal for its theme's colours (OSC 10, 11 and 4). `None` if it
+/// does not report all of them.
+#[cfg(unix)]
+pub fn query_theme_colors() -> Option<ThemeColors> {
+    parse_theme_colors(&query_tty_or_skip(THEME_COLORS_QUERY)?)
+}
+
+#[cfg(not(unix))]
+pub fn query_theme_colors() -> Option<ThemeColors> {
+    None
+}
+
+fn parse_theme_colors(reply: &[u8]) -> Option<ThemeColors> {
+    Some(ThemeColors {
+        foreground: parse_color_reply(reply, "10")?,
+        background: parse_color_reply(reply, "11")?,
+        red: parse_color_reply(reply, "4;1")?,
+        green: parse_color_reply(reply, "4;2")?,
+        yellow: parse_color_reply(reply, "4;3")?,
+        blue: parse_color_reply(reply, "4;4")?,
+    })
+}
+
 /// Detect the terminal background: by asking the terminal for its background
 /// colour, then from `$COLORFGBG`, and failing both, dark.
 pub fn detect_background() -> Background {
@@ -269,13 +332,12 @@ fn query_background() -> Option<Background> {
     None
 }
 
-/// Parse an OSC 11 reply, `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` ended by BEL or ST,
-/// with one to four hex digits per channel. Backgrounds above mid luminance
-/// are light.
-fn parse_background_reply(reply: &[u8]) -> Option<Background> {
+/// Parse the reply to the colour query `code`, `ESC ] code ; rgb:RRRR/GGGG/BBBB`
+/// ended by BEL or ST, with one to four hex digits per channel.
+fn parse_color_reply(reply: &[u8], code: &str) -> Option<Rgb> {
     let s = String::from_utf8_lossy(reply);
-    let start = s.find("\x1b]11;rgb:")? + "\x1b]11;rgb:".len();
-    let rest = &s[start..];
+    let prefix = format!("\x1b]{code};rgb:");
+    let rest = &s[s.find(&prefix)? + prefix.len()..];
     let end = rest.find(['\x07', '\x1b'])?;
     let channels = rest[..end]
         .split('/')
@@ -284,12 +346,18 @@ fn parse_background_reply(reply: &[u8]) -> Option<Background> {
                 return None;
             }
             let max = f64::from((1u32 << (4 * hex.len())) - 1);
-            u16::from_str_radix(hex, 16).ok().map(|v| f64::from(v) / max)
+            u16::from_str_radix(hex, 16).ok().map(|v| (f64::from(v) / max * 255.0).round() as u8)
         })
-        .collect::<Option<Vec<f64>>>()?;
+        .collect::<Option<Vec<u8>>>()?;
     let [r, g, b] = channels[..] else { return None };
-    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    Some(if luminance > 0.5 { Background::Light } else { Background::Dark })
+    Some(Rgb { r, g, b })
+}
+
+/// The background an OSC 11 reply gives: above mid luminance it is light.
+fn parse_background_reply(reply: &[u8]) -> Option<Background> {
+    let Rgb { r, g, b } = parse_color_reply(reply, "11")?;
+    let luminance = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+    Some(if luminance > 127.5 { Background::Light } else { Background::Dark })
 }
 
 /// Read the background from `$COLORFGBG` (`fg;bg` or `fg;default;bg`), which
@@ -314,6 +382,14 @@ mod tests {
         assert_eq!(CellSize::new(10, 0), None);
         let size = CellSize::new(10, 20).unwrap();
         assert_eq!((size.width(), size.height()), (10, 20));
+    }
+
+    #[test]
+    fn wide_cells_are_hidpi() {
+        assert!(!CellSize::new(7, 14).unwrap().is_hidpi());
+        assert!(!CellSize::new(11, 22).unwrap().is_hidpi());
+        assert!(CellSize::new(12, 24).unwrap().is_hidpi());
+        assert!(CellSize::new(14, 28).unwrap().is_hidpi());
     }
 
     #[test]
@@ -351,6 +427,29 @@ mod tests {
         assert_eq!(parse_background_reply(b"\x1b]11;rgb:fffff/0/0\x07"), None);
         assert_eq!(parse_background_reply(b"\x1b]11;rgb:ff/ff/ff"), None);
         assert_eq!(parse_background_reply(b""), None);
+    }
+
+    #[test]
+    fn theme_colors_are_parsed_from_all_replies() {
+        let reply = b"\x1b]10;rgb:ebeb/dbdb/b2b2\x1b\\\x1b]11;rgb:2828/2828/2828\x07\x1b]4;1;rgb:fb/49/34\x1b\\\
+            \x1b]4;2;rgb:b8/bb/26\x1b\\\x1b]4;3;rgb:fa/bd/2f\x1b\\\x1b]4;4;rgb:83/a5/98\x1b\\\x1b[?62c";
+        assert_eq!(
+            parse_theme_colors(reply),
+            Some(ThemeColors {
+                foreground: Rgb { r: 0xeb, g: 0xdb, b: 0xb2 },
+                background: Rgb { r: 0x28, g: 0x28, b: 0x28 },
+                red: Rgb { r: 0xfb, g: 0x49, b: 0x34 },
+                green: Rgb { r: 0xb8, g: 0xbb, b: 0x26 },
+                yellow: Rgb { r: 0xfa, g: 0xbd, b: 0x2f },
+                blue: Rgb { r: 0x83, g: 0xa5, b: 0x98 },
+            })
+        );
+    }
+
+    #[test]
+    fn theme_colors_need_every_reply() {
+        let reply = b"\x1b]10;rgb:ff/ff/ff\x07\x1b]11;rgb:00/00/00\x07\x1b[?62c";
+        assert_eq!(parse_theme_colors(reply), None);
     }
 
     #[test]
