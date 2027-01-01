@@ -30,13 +30,16 @@ pub fn osc8_link(url: &str, label: &str) -> String {
 
 /// Like [`osc8_link`], but omits the "(→ url)" suffix when the visible link
 /// text already is the URL (autolinks such as `<https://x.com>` or
-/// `<me@x.com>`), where repeating it would only add noise.
+/// `<me@x.com>`, or bare `www.x.com`, which only gains an `http://`), where
+/// repeating it would only add noise.
 pub fn osc8_link_for(url: &str, label: &str, plain_label: &str) -> String {
     // A link with no destination (`[text]()`) has nothing to open or show.
     if url.is_empty() {
         return label.to_string();
     }
-    let same = plain_label == url || url.strip_prefix("mailto:") == Some(plain_label);
+    let same = plain_label == url
+        || url.strip_prefix("mailto:") == Some(plain_label)
+        || (plain_label.starts_with("www.") && url.strip_prefix("http://") == Some(plain_label));
     if same {
         hyperlink(url, label)
     } else {
@@ -71,6 +74,21 @@ mod tests {
         let s = osc8_link_for("http://a/b c\u{3000}d", "x", "x");
         assert!(s.starts_with("\x1b]8;;http://a/b%20c%E3%80%80d\x1b\\x"), "{s:?}");
         assert!(s.contains("(→ http://a/b c\u{3000}d)"), "{s:?}");
+    }
+
+    #[test]
+    fn suffix_omitted_for_www_autolink() {
+        let s = osc8_link_for("http://www.x.com/a", "www.x.com/a", "www.x.com/a");
+        assert!(!s.contains('→'), "{s:?}");
+        assert!(s.contains("\x1b]8;;http://www.x.com/a\x1b\\www.x.com/a\x1b]8;;\x1b\\"), "{s:?}");
+    }
+
+    #[test]
+    fn suffix_shown_when_only_the_scheme_differs_from_a_non_www_label() {
+        // Only `www.` text gets an implied scheme; other text that matches the
+        // URL minus its scheme still shows where it goes.
+        let s = osc8_link_for("http://x.com", "x.com", "x.com");
+        assert!(s.contains("(→ http://x.com)"), "{s:?}");
     }
 
     #[test]

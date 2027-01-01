@@ -1981,6 +1981,9 @@ mod tests {
         assert!(!auto.contains('→'), "{auto:?}");
         let mail = render_document("<me@x.com>\n", None, &Config::text_only(80));
         assert!(!mail.contains('→'), "{mail:?}");
+        let www = render_document("see www.x.com/a\n", None, &Config::text_only(80));
+        assert!(!www.contains('→'), "{www:?}");
+        assert!(www.contains("\x1b]8;;http://www.x.com/a\x1b\\"), "{www:?}");
         let named = render_document("[site](https://x.com)\n", None, &Config::text_only(80));
         assert!(named.contains("(→ https://x.com)"), "{named:?}");
     }
@@ -2467,7 +2470,7 @@ mod tests {
             // Strikethrough with one and two tildes
             "Struck through and single tilde.",
             // Extended autolinks
-            "Bare URL: https://github.com and www.example.com (→ http://www.example.com)",
+            "Bare URL: https://github.com and www.example.com",
             // Footnotes in text, headings and table cells
             "A sentence with a footnote.[1] Another with a named one.[note]",
             "### Heading with a footnote[1]\n",
