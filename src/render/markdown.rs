@@ -1,5 +1,5 @@
 use comrak::{Arena, Options, parse_document};
-use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListType, TableAlignment};
+use comrak::nodes::{AstNode, NodeValue, NodeHeading, ListDelimType, ListType, TableAlignment};
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -261,6 +261,11 @@ fn render_node<'a>(
             let list_type = list.list_type;
             let item_spacing = if list.tight { Spacing::Tight } else { Spacing::Loose };
             let start = list.start;
+            // `1)` lists keep their parenthesis, as written.
+            let delimiter = match list.delimiter {
+                ListDelimType::Period => '.',
+                ListDelimType::Paren => ')',
+            };
             drop(data);
 
             let mut counter = start;
@@ -275,7 +280,7 @@ fn render_node<'a>(
                     }
                     _ => match list_type {
                         ListType::Bullet => "•".to_string(),
-                        ListType::Ordered => format!("{number}."),
+                        ListType::Ordered => format!("{number}{delimiter}"),
                     },
                 };
                 drop(child_data);
@@ -1893,6 +1898,13 @@ mod tests {
     }
 
     #[test]
+    fn ordered_list_keeps_parenthesis_delimiter() {
+        let result = render_document("1) a\n2) b\n", None, &Config::text_only(80));
+        assert!(result.contains("1)\x1b[0m a") && result.contains("2)\x1b[0m b"), "{result:?}");
+        assert!(!result.contains("1."), "{result:?}");
+    }
+
+    #[test]
     fn ordered_list_default_starts_at_one() {
         let result = render_document("1. a\n2. b\n", None, &Config::text_only(80));
         assert!(result.contains("1.\x1b[0m") && result.contains("2.\x1b[0m"), "{result:?}");
@@ -2416,7 +2428,7 @@ mod tests {
             // Bullet, nested and ordered lists, with start numbers
             "• Bullet with dash\n• Second bullet\n  • Nested bullet\n    • Deeper bullet\n",
             "1. First\n2. Second\n   1. Nested ordered\n3. Third\n",
-            "7. Starts at seven\n8. Eight\n",
+            "7) Starts at seven\n8) Eight\n",
             "• Loose list item\n\n  with a second paragraph.\n",
             // Links show their destination; autolinks don't repeat it
             "inline link (→ https://commonmark.org)",
