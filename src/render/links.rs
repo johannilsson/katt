@@ -25,7 +25,25 @@ fn encode_whitespace(url: &str) -> String {
 /// This makes links clickable in terminals that support OSC 8
 /// (iTerm2, Kitty, WezTerm, GNOME Terminal, etc.)
 pub fn osc8_link(url: &str, label: &str) -> String {
-    format!("{}{}", hyperlink(url, label), ansi::styled(ansi::DIM, format!(" (→ {url})")))
+    format!("{}{}", hyperlink(url, label), ansi::styled(ansi::DIM, url_note(url)))
+}
+
+/// The " (→ url)" note shown after a link's text, so the destination can be
+/// read where the link can't be clicked.
+pub fn url_note(url: &str) -> String {
+    format!(" (→ {url})")
+}
+
+/// Whether a link's destination should be shown after its text: not when the
+/// visible text already is the URL (autolinks such as `<https://x.com>` or
+/// `<me@x.com>`, or bare `www.x.com`, which only gains an `http://`), where
+/// repeating it would only add noise, nor when there is no destination
+/// (`[text]()`).
+pub fn shows_url(url: &str, plain_label: &str) -> bool {
+    let same = plain_label == url
+        || url.strip_prefix("mailto:") == Some(plain_label)
+        || (plain_label.starts_with("www.") && url.strip_prefix("http://") == Some(plain_label));
+    !url.is_empty() && !same
 }
 
 /// `label` as a clickable link to `url`, without the "(→ url)" suffix, for
@@ -39,20 +57,10 @@ pub fn osc8_label(url: &str, label: &str) -> String {
     }
 }
 
-/// Like [`osc8_link`], but omits the "(→ url)" suffix when the visible link
-/// text already is the URL (autolinks such as `<https://x.com>` or
-/// `<me@x.com>`, or bare `www.x.com`, which only gains an `http://`), where
-/// repeating it would only add noise.
+/// Like [`osc8_link`], but omits the "(→ url)" suffix when [`shows_url`] says
+/// it would add nothing.
 pub fn osc8_link_for(url: &str, label: &str, plain_label: &str) -> String {
-    let same = plain_label == url
-        || url.strip_prefix("mailto:") == Some(plain_label)
-        || (plain_label.starts_with("www.") && url.strip_prefix("http://") == Some(plain_label));
-    // A link with no destination (`[text]()`) has nothing to open or show.
-    if url.is_empty() || same {
-        osc8_label(url, label)
-    } else {
-        osc8_link(url, label)
-    }
+    if shows_url(url, plain_label) { osc8_link(url, label) } else { osc8_label(url, label) }
 }
 
 #[cfg(test)]
