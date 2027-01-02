@@ -10,7 +10,7 @@ use crate::render::images::render_image;
 use crate::render::diagrams::{display_diagram, DiagramKind};
 use crate::render::mermaid::{is_mermaid_lang, render_mermaid};
 use crate::render::plantuml::{self, is_plantuml_lang, render_plantuml};
-use crate::render::links::{osc8_label, osc8_link_for};
+use crate::render::links::{osc8_label, osc8_link_for, shows_url, url_note};
 
 /// Parse and render a markdown document to an ANSI string.
 pub fn render_document(markdown: &str, base_dir: Option<&Path>, config: &Config) -> String {
@@ -622,7 +622,7 @@ fn render_table<'a>(
             row.children()
                 .map(|cell| {
                     let mut text = String::new();
-                    collect_text(cell, &mut text);
+                    collect_cell_text(cell, &mut text);
                     text
                 })
                 .collect()
@@ -918,6 +918,30 @@ fn collect_heading_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
     } else {
         for child in node.children() {
             collect_heading_text(child, output);
+        }
+    }
+}
+
+/// The plain text of a table cell, like [`collect_text`], but with the URL of
+/// each link after its text, as in paragraphs. Cells are measured and wrapped
+/// as plain text, so the link isn't clickable, but its destination isn't lost.
+fn collect_cell_text<'a>(node: &'a AstNode<'a>, output: &mut String) {
+    let url = match &node.data.borrow().value {
+        NodeValue::Link(link) => Some(link.url.clone()),
+        _ => None,
+    };
+    if let Some(url) = url {
+        let mut label = String::new();
+        collect_text(node, &mut label);
+        output.push_str(&label);
+        if shows_url(&url, &label) {
+            output.push_str(&url_note(&url));
+        }
+    } else if node.first_child().is_none() {
+        collect_text(node, output);
+    } else {
+        for child in node.children() {
+            collect_cell_text(child, output);
         }
     }
 }
@@ -1497,6 +1521,21 @@ mod tests {
         let md = "| A | B |\n|---|---|\n| x[^1] | y |\n\n[^1]: The note";
         let plain = strip(&render_document(md, None, &Config::text_only(80)));
         assert!(plain.contains(" x[1] "), "got: {plain:?}");
+    }
+
+    #[test]
+    fn link_in_table_cell_keeps_its_url() {
+        let md = "| Site |\n|---|\n| [docs](https://x.com/docs) |\n";
+        let plain = strip(&render_document(md, None, &Config::text_only(80)));
+        assert!(plain.contains(" docs (→ https://x.com/docs) "), "got: {plain:?}");
+    }
+
+    #[test]
+    fn autolink_in_table_cell_does_not_repeat_its_url() {
+        let md = "| Site |\n|---|\n| <https://x.com> |\n| www.y.com |\n| [empty]() |\n";
+        let plain = strip(&render_document(md, None, &Config::text_only(80)));
+        assert!(!plain.contains('→'), "got: {plain:?}");
+        assert!(plain.contains(" https://x.com ") && plain.contains(" www.y.com ") && plain.contains(" empty "));
     }
 
     #[test]
@@ -2522,10 +2561,10 @@ mod tests {
         assert_contains_all(&plain, &[
             "title: GFM fixture\n",
             // Tables, with column alignment and inline formatting in cells
-            "│ Left        │ Center │ Right │\n",
-            "│ a           │   b    │     c │\n",
-            "│ longer cell │  code  │  bold │\n",
-            "│ link        │ struck │    42 │\n",
+            "│ Left                        │ Center │ Right │\n",
+            "│ a                           │   b    │     c │\n",
+            "│ longer cell                 │  code  │  bold │\n",
+            "│ link (→ https://github.com) │ struck │    42 │\n",
             "│ Single column │\n",
             // Task lists, nested and ordered
             "☐ Unchecked task\n☑ Checked task\n",
